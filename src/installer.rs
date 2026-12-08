@@ -238,7 +238,7 @@ fn swap<'a>(
 
 /// Runs `step` until it works, waiting longer each time, or it has failed
 /// as many times as there are waits and once more.
-fn retry(mut step: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn retry(mut step: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     for wait in RETRY_WAITS {
         if step().is_ok() {
             return Ok(());

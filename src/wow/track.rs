@@ -1,17 +1,36 @@
-//! What the app installed: the one thing it keeps about an addon, since
-//! everything else is read from the TOC files again.
+//! What the app keeps about an addon, since everything else is read from
+//! the TOC files again: what it installed, and what the user or the app
+//! settled about it.
 
 use serde::{Deserialize, Serialize};
 
-use crate::source::SourceKind;
+use super::Sources;
+use crate::source::{Channel, SourceKind};
 
-/// An addon the app installed, by its main folder.
+/// What the app keeps about an addon, by its main folder.
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub(crate) struct Tracked {
     /// The folders its download held.
     pub folders: Vec<String>,
     pub installed: Option<Installed>,
+    /// Never checked for updates nor updated with the rest.
+    pub ignored: bool,
+    /// The ids the app found for it that its TOC files do not name (the
+    /// link it was installed from, its fingerprint).
+    pub sources: Sources,
+    /// Its channel, where it is not the default.
+    pub channel: Option<Channel>,
+}
+
+impl Tracked {
+    /// Whether it says nothing worth keeping.
+    pub(crate) fn is_blank(&self) -> bool {
+        self.installed.is_none()
+            && !self.ignored
+            && self.sources == Sources::default()
+            && self.channel.is_none()
+    }
 }
 
 /// The download it was installed from.

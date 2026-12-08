@@ -2,11 +2,12 @@
 //! say about it, and what can be done with it. Removing asks again in
 //! place.
 
+use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
 use super::{addons::latest_reads, parts};
 use crate::{
-    source::Check,
+    source::{Channel, Check},
     store::Store,
     theme::{self, Role},
     ui::{self, Tone, Voice},
@@ -94,6 +95,48 @@ fn or_dash(says: String) -> String {
     }
 }
 
+/// What the item of an addon's channel picker that follows the default
+/// is picked as.
+const DEFAULT_CHANNEL: &str = "default";
+
+/// The addon's channel, while its site tells betas from releases: the
+/// default (named), or one of its own.
+fn channel_row(store: Store, addon: Addon) -> impl IntoElement {
+    let id = addon.id.clone();
+    let shown = computed(move || {
+        store
+            .source_of(&addon)
+            .is_ok_and(|kind| kind.has_channels())
+    });
+    dynamic(move || {
+        if !shown.get() {
+            return None;
+        }
+        let items = move || {
+            let default = format!("Default ({})", store.channel.get().label());
+            std::iter::once(SelectItem::new(DEFAULT_CHANNEL, default))
+                .chain(
+                    Channel::ALL
+                        .iter()
+                        .map(|channel| SelectItem::new(channel.id(), channel.label())),
+                )
+                .collect()
+        };
+        let (of, of_shown, picked) = (id.clone(), id.clone(), id.clone());
+        let picker = ui::dropdown(
+            items,
+            move || SharedString::from(store.channel_of(&of).map_or(DEFAULT_CHANNEL, Channel::id)),
+            move || match store.channel_of(&of_shown) {
+                Some(channel) => channel.label().to_owned(),
+                None => format!("Default ({})", store.channel.get().label()),
+            },
+            move |chosen| store.set_addon_channel(&picked, Channel::of_id(chosen)),
+            "Channel",
+        );
+        Some(edged(ui::label_column_row("Channel").child(picker)))
+    })
+}
+
 /// What the region shows of `addon`.
 fn body(store: Store, addon: Addon) -> View {
     let id = addon.id.clone();
@@ -125,13 +168,9 @@ fn body(store: Store, addon: Addon) -> View {
     );
     // Made for this client: the game loads it without asking.
     let current = store.install.with_untracked(|install| {
-        install.as_ref().is_none_or(|install| {
-            let made_for = install.flavor.interfaces();
-            addon
-                .interfaces
-                .iter()
-                .any(|interface| made_for.contains(interface))
-        })
+        install
+            .as_ref()
+            .is_none_or(|install| addon.made_for(install.flavor))
     });
     let interface_role = move || {
         if current {
@@ -170,6 +209,7 @@ fn body(store: Store, addon: Addon) -> View {
             muted,
             move || source.get(),
         )))
+        .child(channel_row(store, addon.clone()))
         .child(edged(info(
             "Author",
             fixed(author.clone()),
@@ -207,6 +247,52 @@ fn body(store: Store, addon: Addon) -> View {
                     .border_color(theme::BORDER)
             })
     });
+    let changelog = {
+        let id = id.clone();
+        dynamic(move || {
+            let held = store
+                .changelog
+                .get()
+                .filter(|changelog| changelog.id == id)?;
+            let Some(text) = held.text else {
+                return Some(
+                    ui::strip("Reading the changelog…", Voice::Plain)
+                        .border_t_1()
+                        .border_color(theme::BORDER),
+                );
+            };
+            if text.is_empty() {
+                return None;
+            }
+            let version = held.version;
+            Some(
+                view()
+                    .test_id("changelog")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex_col()
+                    .border_t_1()
+                    .border_color(theme::BORDER)
+                    .child(info(
+                        "Changelog",
+                        {
+                            let version = version.clone();
+                            move || version.clone()
+                        },
+                        || theme::TEXT_MUTED,
+                        move || version.clone(),
+                    ))
+                    .child(
+                        scroll()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .border_t_1()
+                            .border_color(theme::BORDER)
+                            .child(ui::strip(text, Voice::Plain)),
+                    ),
+            )
+        })
+    };
 
     let update = {
         let id = id.clone();
@@ -311,7 +397,8 @@ fn body(store: Store, addon: Addon) -> View {
                 .overflow_hidden()
                 .child(rows)
                 .children(notes)
-                .child(reason),
+                .child(reason)
+                .child(changelog),
         )
         .child(update)
         .child(page)

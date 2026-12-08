@@ -1,11 +1,12 @@
 //! The Settings panel, which the Everything Bar's gear opens: the theme,
-//! and the user's keys to the sites that want one.
+//! the default release channel, and the user's keys to the sites that
+//! want one.
 
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
 use crate::{
-    source::Keys,
+    source::{Channel, Keys},
     store::Store,
     theme::{self, ActiveTheme},
     ui::{self, Tone},
@@ -25,6 +26,7 @@ pub(super) fn panel(
         .test_id("settings")
         .flex_col()
         .child(theme_row(store.theme))
+        .child(channel_row(store))
         .child(key_row(
             store,
             "CurseForge",
@@ -38,8 +40,35 @@ pub(super) fn panel(
             "Token (optional)",
             "github-token",
             |keys| &mut keys.github,
-        ));
+        ))
+        .child(key_row(store, "Wago", "API key", "wago-key", |keys| {
+            &mut keys.wago
+        }));
     ui::floating_panel(anchor, PANEL_WIDTH, "Settings", on_close, body)
+}
+
+/// The channel of the addons that name none of their own.
+fn channel_row(store: Store) -> View {
+    let items: Vec<SelectItem> = Channel::ALL
+        .iter()
+        .map(|channel| SelectItem::new(channel.id(), channel.label()))
+        .collect();
+    let picker = ui::dropdown(
+        move || items.clone(),
+        move || SharedString::from(store.channel.get().id()),
+        move || store.channel.get().label().to_owned(),
+        move |id| {
+            if let Some(channel) = Channel::of_id(id) {
+                store.set_channel(channel);
+            }
+        },
+        "Channel",
+    );
+    ui::label_column_row("Channel")
+        .h(ui::ROW_HEIGHT + ui::EDGE)
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .child(picker)
 }
 
 /// A key to a site: its masked field, and the cell that saves it while it
@@ -60,7 +89,7 @@ fn key_row(
     let save = move || {
         let mut keys = store.keys.get_untracked();
         *key(&mut keys) = draft.get_untracked();
-        store.set_keys(&keys.curseforge, &keys.github);
+        store.set_keys(keys);
     };
     ui::label_column_row(name)
         .h(ui::ROW_HEIGHT + ui::EDGE)

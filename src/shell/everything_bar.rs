@@ -2,7 +2,8 @@
 //! which install is shown and finds an addon in it.
 //!
 //! Left, each cell owning its right edge: the wordmark, the install (its
-//! menu lists the others and adds a folder), and Export. In the middle,
+//! menu lists the others and adds a folder), Export, and Add (an addon
+//! from a link). In the middle,
 //! the search that filters the lists. Right, each cell owning its left
 //! edge: checking for updates, Settings, and the window's buttons. The
 //! slots either side of the search are what the window is taken by; the
@@ -15,7 +16,7 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::settings;
+use super::{backups, install, settings};
 use crate::{
     store::Store,
     theme::{self, Role},
@@ -26,7 +27,7 @@ use crate::{
 /// The bar, its border included.
 const BAR_HEIGHT: Points = px(40.0);
 /// At this width or narrower the bar goes compact.
-const COMPACT_AT: f32 = 768.0;
+const COMPACT_AT: f32 = 960.0;
 /// An icon cell, and a compact one.
 const ICON_CELL: f32 = 40.0;
 const ICON_CELL_COMPACT: f32 = 36.0;
@@ -46,11 +47,19 @@ const SEARCH_ICON_CELL: Points = px(32.0);
 const SEARCH_TEXT_SIZE: Points = px(12.0);
 const SEARCH_PADDING_RIGHT: Points = px(12.0);
 
+/// The floating panel the bar has open: one at a time.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Panel {
+    Settings,
+    Add,
+    Backups,
+}
+
 /// The bar. `search` is its field, which the keyboard focuses.
 pub(super) fn bar(store: Store, search: ElementRef) -> impl IntoElement {
     let compact = computed(|| window().width.0 <= COMPACT_AT);
     let has_install = computed(move || store.install.with(Option::is_some));
-    let settings_open = signal(false);
+    let open = signal(None::<Panel>);
     let bar_ref = element_ref();
 
     let wordmark = dynamic(move || {
@@ -77,12 +86,27 @@ pub(super) fn bar(store: Store, search: ElementRef) -> impl IntoElement {
             .child(text("618WOW"))
     });
 
+    let toggle = move |panel: Panel| {
+        open.update(|open| {
+            *open = if *open == Some(panel) {
+                None
+            } else {
+                Some(panel)
+            };
+        });
+    };
+    let add = label_cell(|| "Add".to_owned(), move || open.get() == Some(Panel::Add))
+        .label("Install an addon from a link")
+        .test_id("add-button")
+        .tooltip(ui::hint(|| "Install an addon from a link".to_owned()))
+        .on_press(move || toggle(Panel::Add));
     let export = view()
         .h_full()
         .flex_none()
         .flex_row()
         .style_when(move || !has_install.get(), |style| style.hidden())
-        .child(export_cell(store));
+        .child(export_cell(store, move || open.set(Some(Panel::Backups))))
+        .child(add);
 
     let left = view()
         .flex_1()
@@ -119,7 +143,7 @@ pub(super) fn bar(store: Store, search: ElementRef) -> impl IntoElement {
             .border_l_1()
             .border_color(theme::BORDER)
             .text_color(move || {
-                if settings_open.get() {
+                if open.get() == Some(Panel::Settings) {
                     theme::ACCENT.get()
                 } else {
                     theme::TEXT_MUTED.get()
@@ -129,12 +153,12 @@ pub(super) fn bar(store: Store, search: ElementRef) -> impl IntoElement {
             .label("Settings")
             .test_id("settings-button")
             .accessibility_state(move || AccessibilityState {
-                expanded: Some(settings_open.get()),
+                expanded: Some(open.get() == Some(Panel::Settings)),
                 ..Default::default()
             })
             .tooltip(ui::hint(|| "Settings".to_owned()))
             .window_drag(false)
-            .on_press(move || settings_open.update(|open| *open = !*open))
+            .on_press(move || toggle(Panel::Settings))
     });
     let right = view()
         .flex_1()
@@ -167,9 +191,12 @@ pub(super) fn bar(store: Store, search: ElementRef) -> impl IntoElement {
         // Outside the bar's `dynamic`s, so the panel survives the bar
         // going compact under it.
         .child(dynamic(move || {
-            settings_open
-                .get()
-                .then(|| settings::panel(store, &bar_ref, move || settings_open.set(false)))
+            let close = move || open.set(None);
+            match open.get()? {
+                Panel::Settings => Some(settings::panel(store, &bar_ref, close)),
+                Panel::Add => Some(install::panel(store, &bar_ref, close)),
+                Panel::Backups => Some(backups::panel(store, &bar_ref, close)),
+            }
         }))
 }
 
@@ -181,18 +208,12 @@ fn icon_cell_width(compact: bool) -> f32 {
     }
 }
 
-/// A fitted cell that opens a menu: `says`, then `▾`. Muted at rest, in
-/// the accent while `open`; it owns its right edge.
-fn menu_cell(says: impl Fn() -> String + 'static, open: Signal<bool>) -> View {
-    let in_state = move |rest: Role| {
-        move || {
-            if open.get() {
-                theme::ACCENT.get()
-            } else {
-                rest.get()
-            }
-        }
-    };
+/// A fitted cell that says `says`: muted at rest, in the accent while
+/// `lit`; it owns its right edge.
+fn label_cell(
+    says: impl Fn() -> String + 'static,
+    lit: impl Fn() -> bool + Copy + 'static,
+) -> View {
     view()
         .h_full()
         .flex_none()
@@ -203,10 +224,10 @@ fn menu_cell(says: impl Fn() -> String + 'static, open: Signal<bool>) -> View {
         .border_r_1()
         .border_color(theme::BORDER)
         .text_size(LABEL_TEXT_SIZE)
-        .text_color(in_state(theme::TEXT))
+        .text_color(in_state(lit, theme::TEXT))
         .role(AccessibilityRole::Button)
         .accessibility_state(move || AccessibilityState {
-            expanded: Some(open.get()),
+            expanded: Some(lit()),
             ..Default::default()
         })
         .transition_colors()
@@ -217,7 +238,23 @@ fn menu_cell(says: impl Fn() -> String + 'static, open: Signal<bool>) -> View {
         // wait to drag the window and never open the menu.
         .window_drag(false)
         .child(text(says).number_of_lines(1))
-        .child(text("▾").text_color(in_state(theme::TEXT_FAINT)))
+}
+
+/// `rest`'s color, the accent's while `lit`.
+fn in_state(lit: impl Fn() -> bool + 'static, rest: Role) -> impl Fn() -> AdaptiveColor + 'static {
+    move || {
+        if lit() {
+            theme::ACCENT.get()
+        } else {
+            rest.get()
+        }
+    }
+}
+
+/// A [`label_cell`] that opens a menu: `says`, then `▾`.
+fn menu_cell(says: impl Fn() -> String + 'static, open: Signal<bool>) -> View {
+    let lit = move || open.get();
+    label_cell(says, lit).child(text("▾").text_color(in_state(lit, theme::TEXT_FAINT)))
 }
 
 /// The install's cell and its menu: every install found (the one shown in
@@ -283,8 +320,9 @@ fn install_cell(store: Store) -> impl IntoElement {
         .child(add)
 }
 
-/// Export and its menu: the addon list onto the clipboard, or into a file.
-fn export_cell(store: Store) -> impl IntoElement {
+/// Export and its menu: the addon list onto the clipboard, or into a file,
+/// and the settings backups (`open_backups` opens their panel).
+fn export_cell(store: Store, open_backups: impl Fn() + 'static) -> impl IntoElement {
     let open = signal(false);
     let trigger = menu_cell(|| "Export".to_owned(), open)
         .label("Export the addon list")
@@ -299,6 +337,10 @@ fn export_cell(store: Store) -> impl IntoElement {
         .child(ui::menu_row("Save addon list…", move || {
             store.save_list()
         }))
+        .child(ui::group_start(ui::menu_row(
+            "Settings backups…",
+            open_backups,
+        )))
 }
 
 /// The search: its icon, which focuses it, and the field, which filters

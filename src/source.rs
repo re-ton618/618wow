@@ -1,18 +1,25 @@
 //! Where updates come from: the sites an addon's TOC file names, asked
-//! for the newest build of each addon for the install's flavor. Blocking,
-//! plain Rust: the store runs it off the UI thread.
+//! for the newest build of each addon for the install's flavor, and the
+//! links to addons' pages there. Blocking, plain Rust: the store and the
+//! command line run it off the UI thread.
 
 mod curseforge;
 mod github;
 mod http;
+mod link;
+mod text;
 mod tukui;
+mod wago;
 mod wowinterface;
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 
-use crate::wow::{self, Addon, Flavor, Sources, Tracked};
+use crate::wow::{self, Addon, Flavor, Installed, Sources, Tracked};
 
 pub(crate) use http::download;
 
@@ -27,6 +34,7 @@ pub(crate) enum SourceKind {
     CurseForge,
     WowInterface,
     GitHub,
+    Wago,
 }
 
 impl SourceKind {
@@ -36,6 +44,7 @@ impl SourceKind {
             Self::CurseForge => "CurseForge",
             Self::WowInterface => "WoWInterface",
             Self::GitHub => "GitHub",
+            Self::Wago => "Wago",
         }
     }
 
@@ -46,7 +55,50 @@ impl SourceKind {
             Self::CurseForge => "CURSE",
             Self::WowInterface => "WOWI",
             Self::GitHub => "GITHUB",
+            Self::Wago => "WAGO",
         }
+    }
+
+    /// Whether the site tells betas from releases.
+    pub(crate) const fn has_channels(self) -> bool {
+        matches!(self, Self::CurseForge | Self::GitHub | Self::Wago)
+    }
+}
+
+/// How finished a build must be to be offered. A channel takes the newest
+/// build at or above it: beta never hides a newer stable.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Channel {
+    #[default]
+    Stable,
+    Beta,
+    Alpha,
+}
+
+impl Channel {
+    pub(crate) const ALL: [Self; 3] = [Self::Stable, Self::Beta, Self::Alpha];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Stable => "Stable",
+            Self::Beta => "Beta",
+            Self::Alpha => "Alpha",
+        }
+    }
+
+    /// What it is saved and picked as.
+    pub(crate) const fn id(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+            Self::Alpha => "alpha",
+        }
+    }
+
+    /// The channel whose [`id`](Self::id) is `id`.
+    pub(crate) fn of_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|channel| channel.id() == id)
     }
 }
 
@@ -61,17 +113,36 @@ pub(crate) struct Latest {
     /// `None` where the author keeps the file off other apps.
     pub download_url: Option<String>,
     pub page_url: Option<String>,
+    /// The site's notes on it, where its answer to the check already held
+    /// them.
+    pub changelog: Option<String>,
+}
+
+impl Latest {
+    /// What is kept of it once it is installed.
+    pub(crate) fn installed(&self) -> Installed {
+        Installed {
+            source: self.source,
+            version: self.version.clone(),
+            file_id: self.file_id,
+            file_name: self.file_name.clone(),
+        }
+    }
 }
 
 /// How an addon stands against its site.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Check {
-    UpToDate(Latest),
-    Update(Latest),
+    /// Boxed: a check is also what a site answers in place of a build, and
+    /// a build is large.
+    UpToDate(Box<Latest>),
+    Update(Box<Latest>),
     /// It cannot be checked: no site, no key, no build for the flavor.
     Unavailable(String),
     /// The site could not be asked, or its answer not read.
     Failed(String),
+    /// The user set it aside: never asked about.
+    Ignored,
 }
 
 /// What a site answers about one addon: its newest build, or the check
@@ -83,11 +154,13 @@ pub(crate) type Found = Result<Latest, Check>;
 pub(crate) struct Keys {
     pub curseforge: String,
     pub github: String,
+    pub wago: String,
 }
 
 /// The site `addon` is updated from: the one it was installed from while
 /// it still names it, else the first it names of Tukui, CurseForge (with a
-/// key), WoWInterface and GitHub. One site an addon: no other is tried.
+/// key), Wago (with a key), WoWInterface and GitHub. One site an addon: no
+/// other is tried.
 pub(crate) fn source_of(
     addon: &Addon,
     tracked: Option<&Tracked>,
@@ -99,6 +172,7 @@ pub(crate) fn source_of(
         SourceKind::CurseForge => sources.curse.is_some() && !keys.curseforge.is_empty(),
         SourceKind::WowInterface => sources.wowi.is_some(),
         SourceKind::GitHub => sources.github.is_some(),
+        SourceKind::Wago => sources.wago.is_some() && !keys.wago.is_empty(),
     };
     let installed = tracked
         .and_then(|tracked| tracked.installed.as_ref())
@@ -107,6 +181,7 @@ pub(crate) fn source_of(
     let order = [
         SourceKind::Tukui,
         SourceKind::CurseForge,
+        SourceKind::Wago,
         SourceKind::WowInterface,
         SourceKind::GitHub,
     ];
@@ -115,27 +190,148 @@ pub(crate) fn source_of(
         .ok_or_else(|| {
             if sources.curse.is_some() {
                 "Needs a CurseForge API key (Settings).".to_owned()
+            } else if sources.wago.is_some() {
+                "Needs a Wago API key (Settings).".to_owned()
             } else {
                 "No known source.".to_owned()
             }
         })
 }
 
+/// Whether no site is known for `addon`: none usable, and no CurseForge
+/// id.
+pub(crate) fn unknown(addon: &Addon, tracked: Option<&Tracked>, keys: &Keys) -> bool {
+    addon.sources.curse.is_none() && source_of(addon, tracked, keys).is_err()
+}
+
+/// Asks CurseForge what the unknown addons are, by the fingerprint of each
+/// one's main folder; `skip`: addon ids not to ask about. What to keep
+/// about each one found, by addon id.
+pub(crate) fn identify(
+    addons_dir: &Path,
+    addons: &[Addon],
+    tracked: &BTreeMap<String, Tracked>,
+    keys: &Keys,
+    skip: &BTreeSet<String>,
+) -> Result<Vec<(String, Tracked)>, String> {
+    if keys.curseforge.is_empty() {
+        return Ok(Vec::new());
+    }
+    let candidates: Vec<(&Addon, u32)> = addons
+        .iter()
+        .filter(|addon| {
+            let held = tracked.get(&addon.id);
+            !skip.contains(&addon.id)
+                && !held.is_some_and(|held| held.ignored)
+                && unknown(addon, held, keys)
+        })
+        .filter_map(|addon| match wow::fingerprint(addons_dir, &addon.id) {
+            Ok(fingerprint) => Some((addon, fingerprint)),
+            Err(error) => {
+                log::warn!("618wow: unable to fingerprint {}: {error}", addon.id);
+                None
+            }
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let fingerprints: Vec<u32> = candidates.iter().map(|(_, print)| *print).collect();
+    let known = curseforge::identify(&fingerprints, &keys.curseforge)?;
+
+    // One addon a mod: the one with the shortest id.
+    let mut by_mod: BTreeMap<u32, (&Addon, &curseforge::Known)> = BTreeMap::new();
+    for found in &known {
+        let Some(&(addon, _)) = candidates
+            .iter()
+            .find(|(_, print)| *print == found.fingerprint)
+        else {
+            continue;
+        };
+        let better = by_mod.get(&found.curse).is_none_or(|(held, _)| {
+            (addon.id.len(), addon.id.to_lowercase()) < (held.id.len(), held.id.to_lowercase())
+        });
+        if better {
+            by_mod.insert(found.curse, (addon, found));
+        }
+    }
+
+    let on_disk = |name: &str| {
+        addons
+            .iter()
+            .flat_map(|addon| &addon.folders)
+            .find(|folder| folder.eq_ignore_ascii_case(name))
+            .cloned()
+    };
+    let mut found: Vec<(String, Tracked)> = by_mod
+        .into_values()
+        .map(|(addon, known)| {
+            let mut folders: Vec<String> = vec![addon.id.clone()];
+            let more = known
+                .folders
+                .iter()
+                .filter_map(|name| on_disk(name))
+                .chain(addon.folders.iter().cloned());
+            for folder in more {
+                if !folders
+                    .iter()
+                    .any(|held| held.eq_ignore_ascii_case(&folder))
+                {
+                    folders.push(folder);
+                }
+            }
+            let mut entry = tracked.get(&addon.id).cloned().unwrap_or_default();
+            entry.installed = Some(known.installed.clone());
+            entry.sources.curse = Some(known.curse);
+            entry.folders = folders;
+            (addon.id.clone(), entry)
+        })
+        .collect();
+    found.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(found)
+}
+
+/// `addons` and `tracked` with `found` taken in.
+pub(crate) fn adopted(
+    addons: &[Addon],
+    tracked: &BTreeMap<String, Tracked>,
+    found: &[(String, Tracked)],
+) -> (Vec<Addon>, BTreeMap<String, Tracked>) {
+    let mut tracked = tracked.clone();
+    let mut addons = addons.to_vec();
+    for (id, entry) in found {
+        tracked.insert(id.clone(), entry.clone());
+        if let Some(addon) = addons.iter_mut().find(|addon| addon.id == *id) {
+            addon.sources = entry.sources.clone().or(std::mem::take(&mut addon.sources));
+        }
+    }
+    (addons, tracked)
+}
+
 /// Asks each site about its addons, the sites at once, and says how each
-/// addon stands, by its id.
+/// addon stands, by its id. `channel`: the one of the addons that name
+/// none of their own.
 pub(crate) fn check(
     addons: &[Addon],
     tracked: &BTreeMap<String, Tracked>,
     flavor: Flavor,
     keys: &Keys,
+    channel: Channel,
 ) -> Vec<(String, Check)> {
     let mut checks = Vec::with_capacity(addons.len());
     let mut by_tukui = Vec::new();
     let mut by_curse = Vec::new();
     let mut by_wowi = Vec::new();
     let mut by_github = Vec::new();
+    let mut by_wago = Vec::new();
     for addon in addons {
-        let kind = match source_of(addon, tracked.get(&addon.id), keys) {
+        if tracked.get(&addon.id).is_some_and(|held| held.ignored) {
+            checks.push((addon.id.clone(), Check::Ignored));
+            continue;
+        }
+        let held = tracked.get(&addon.id);
+        let channel = held.and_then(|held| held.channel).unwrap_or(channel);
+        let kind = match source_of(addon, held, keys) {
             Ok(kind) => kind,
             Err(why) => {
                 checks.push((addon.id.clone(), Check::Unavailable(why)));
@@ -154,7 +350,7 @@ pub(crate) fn check(
                 Sources {
                     curse: Some(id), ..
                 },
-            ) => by_curse.push((addon, *id)),
+            ) => by_curse.push((addon, (*id, channel))),
             (SourceKind::WowInterface, Sources { wowi: Some(id), .. }) => {
                 by_wowi.push((addon, *id))
             }
@@ -164,7 +360,10 @@ pub(crate) fn check(
                     github: Some(repo), ..
                 },
             ) => {
-                by_github.push((addon, repo.as_str()));
+                by_github.push((addon, (repo.as_str(), channel)));
+            }
+            (SourceKind::Wago, Sources { wago: Some(id), .. }) => {
+                by_wago.push((addon, (id.as_str(), channel)))
             }
             _ => checks.push((
                 addon.id.clone(),
@@ -174,6 +373,7 @@ pub(crate) fn check(
     }
 
     let ids = |of: &[(&Addon, u32)]| of.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+    let asked = |of: &[(&Addon, (u32, Channel))]| of.iter().map(|(_, id)| *id).collect::<Vec<_>>();
     let found: Vec<(&Addon, Found)> = std::thread::scope(|scope| {
         let tukui_ids = scope.spawn(|| {
             let ids: Vec<i32> = by_tukui.iter().map(|(_, id)| *id).collect();
@@ -181,7 +381,7 @@ pub(crate) fn check(
         });
         let curse_ids = scope.spawn(|| {
             answered(&by_curse, || {
-                curseforge::latest(&ids(&by_curse), flavor, &keys.curseforge)
+                curseforge::latest(&asked(&by_curse), flavor, &keys.curseforge)
             })
         });
         let wowi_ids = scope.spawn(|| answered(&by_wowi, || wowinterface::latest(&ids(&by_wowi))));
@@ -192,10 +392,12 @@ pub(crate) fn check(
                     std::thread::scope(|scope| {
                         let asked: Vec<_> = chunk
                             .iter()
-                            .map(|&(addon, repo)| {
+                            .map(|&(addon, (repo, channel))| {
                                 (
                                     addon,
-                                    scope.spawn(move || github::latest(repo, flavor, &keys.github)),
+                                    scope.spawn(move || {
+                                        github::latest(repo, flavor, &keys.github, channel)
+                                    }),
                                 )
                             })
                             .collect();
@@ -209,7 +411,13 @@ pub(crate) fn check(
                 })
                 .collect::<Vec<_>>()
         });
-        [tukui_ids, curse_ids, wowi_ids, repos]
+        let wago_ids = scope.spawn(|| {
+            answered(&by_wago, || {
+                let ids: Vec<(&str, Channel)> = by_wago.iter().map(|(_, id)| *id).collect();
+                wago::latest(&ids, flavor, &keys.wago)
+            })
+        });
+        [tukui_ids, curse_ids, wowi_ids, repos, wago_ids]
             .into_iter()
             .flat_map(|site| site.join().unwrap_or_default())
             .collect()
@@ -223,6 +431,86 @@ pub(crate) fn check(
         (addon.id.clone(), check)
     }));
     checks
+}
+
+/// What a link to an addon's page leads to: its id on that site, and its
+/// newest build for `flavor` on `channel`.
+pub(crate) fn resolve(
+    text: &str,
+    flavor: Flavor,
+    keys: &Keys,
+    channel: Channel,
+) -> Result<(Sources, Latest), String> {
+    let (sources, found) = match link::parse(text)? {
+        link::Link::CurseForge { slug } => {
+            if keys.curseforge.is_empty() {
+                return Err("Needs a CurseForge API key (Settings).".to_owned());
+            }
+            let (id, latest) =
+                curseforge::by_slug(&slug, flavor, &keys.curseforge, channel).map_err(said)?;
+            let sources = Sources {
+                curse: Some(id),
+                ..Sources::default()
+            };
+            (sources, Ok(latest))
+        }
+        link::Link::Wago { slug } => {
+            if keys.wago.is_empty() {
+                return Err("Needs a Wago API key (Settings).".to_owned());
+            }
+            let (id, latest) = wago::by_slug(&slug, flavor, &keys.wago, channel).map_err(said)?;
+            let sources = Sources {
+                wago: Some(id),
+                ..Sources::default()
+            };
+            (sources, Ok(latest))
+        }
+        link::Link::WowInterface { id } => {
+            let sources = Sources {
+                wowi: Some(id),
+                ..Sources::default()
+            };
+            let found = wowinterface::latest(&[id])
+                .into_iter()
+                .next()
+                .unwrap_or_else(stopped);
+            (sources, found)
+        }
+        link::Link::GitHub { repo } => {
+            let found = github::latest(&repo, flavor, &keys.github, channel);
+            let sources = Sources {
+                github: Some(repo),
+                ..Sources::default()
+            };
+            (sources, found)
+        }
+    };
+    found.map(|latest| (sources, latest)).map_err(said)
+}
+
+/// What a check that found no build says.
+fn said(check: Check) -> String {
+    match check {
+        Check::Unavailable(why) | Check::Failed(why) => why,
+        Check::UpToDate(_) | Check::Update(_) | Check::Ignored => {
+            "The site gave no answer.".to_owned()
+        }
+    }
+}
+
+/// The notes on `latest`, `addon`'s newest build, as plain text: the ones
+/// the check already held, else CurseForge's for its file. Empty where the
+/// site keeps none.
+pub(crate) fn changelog(addon: &Addon, latest: &Latest, keys: &Keys) -> Result<String, String> {
+    if let Some(notes) = &latest.changelog {
+        return Ok(text::plain(notes));
+    }
+    match (latest.source, addon.sources.curse, latest.file_id) {
+        (SourceKind::CurseForge, Some(mod_id), Some(file_id)) if !keys.curseforge.is_empty() => {
+            curseforge::changelog(mod_id, file_id, &keys.curseforge).map(|html| text::plain(&html))
+        }
+        _ => Ok(String::new()),
+    }
 }
 
 /// What a site's thread answers when it stopped without answering.
@@ -262,16 +550,15 @@ fn decide(addon: &Addon, tracked: Option<&Tracked>, latest: Latest) -> Check {
         }
     };
     if update {
-        Check::Update(latest)
+        Check::Update(Box::new(latest))
     } else {
-        Check::UpToDate(latest)
+        Check::UpToDate(Box::new(latest))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wow::Installed;
 
     fn addon(version: &str, sources: Sources) -> Addon {
         Addon {
@@ -289,7 +576,7 @@ mod tests {
     fn keys(curseforge: &str) -> Keys {
         Keys {
             curseforge: curseforge.to_owned(),
-            github: String::new(),
+            ..Keys::default()
         }
     }
 
@@ -302,6 +589,7 @@ mod tests {
                 file_id,
                 file_name: String::new(),
             }),
+            ..Tracked::default()
         }
     }
 
@@ -313,6 +601,7 @@ mod tests {
             file_name: file_name.to_owned(),
             download_url: None,
             page_url: None,
+            changelog: None,
         }
     }
 
@@ -375,7 +664,7 @@ mod tests {
             source_of(&only_curse, None, &keys("")),
             Err("Needs a CurseForge API key (Settings).".to_owned())
         );
-        let nothing = addon(
+        let only_wago = addon(
             "1",
             Sources {
                 wago: Some("x".to_owned()),
@@ -383,7 +672,16 @@ mod tests {
             },
         );
         assert_eq!(
-            source_of(&nothing, None, &keys("key")),
+            source_of(&only_wago, None, &keys("key")),
+            Err("Needs a Wago API key (Settings).".to_owned())
+        );
+        let wago_key = Keys {
+            wago: "key".to_owned(),
+            ..Keys::default()
+        };
+        assert_eq!(source_of(&only_wago, None, &wago_key), Ok(SourceKind::Wago));
+        assert_eq!(
+            source_of(&addon("1", Sources::default()), None, &keys("key")),
             Err("No known source.".to_owned())
         );
     }
@@ -433,7 +731,13 @@ mod tests {
                 ..Sources::default()
             },
         );
-        let checks = check(&[thing], &BTreeMap::new(), Flavor::Forever, &keys(""));
+        let checks = check(
+            &[thing],
+            &BTreeMap::new(),
+            Flavor::Forever,
+            &keys(""),
+            Channel::Stable,
+        );
         assert_eq!(
             checks,
             [(
@@ -441,5 +745,31 @@ mod tests {
                 Check::Unavailable("Needs a CurseForge API key (Settings).".to_owned())
             )]
         );
+    }
+
+    #[test]
+    fn an_ignored_addon_is_never_asked_about() {
+        let thing = addon(
+            "1",
+            Sources {
+                wowi: Some(25159),
+                ..Sources::default()
+            },
+        );
+        let tracked = BTreeMap::from([(
+            "Thing".to_owned(),
+            Tracked {
+                ignored: true,
+                ..Tracked::default()
+            },
+        )]);
+        let checks = check(
+            &[thing],
+            &tracked,
+            Flavor::Forever,
+            &keys(""),
+            Channel::Stable,
+        );
+        assert_eq!(checks, [("Thing".to_owned(), Check::Ignored)]);
     }
 }

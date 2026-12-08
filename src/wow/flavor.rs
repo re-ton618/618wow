@@ -82,6 +82,17 @@ impl Flavor {
         }
     }
 
+    /// Wago's name for its game version (`/api/data/game`).
+    pub(crate) const fn wago(self) -> &'static str {
+        match self {
+            Self::Forever => "forever",
+            Self::Retail => "retail",
+            Self::Classic => "mop",
+            Self::ClassicEra => "classic",
+            Self::Anniversary => "bc",
+        }
+    }
+
     /// CurseForge's game version type for it.
     pub(crate) const fn curse_type(self) -> u32 {
         match self {

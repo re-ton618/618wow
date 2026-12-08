@@ -4,10 +4,6 @@
 //! `crate::App` root. This module only exists so that `cargo run` starts
 //! the app too.
 
-/// The app's id on the platforms that name apps by one (`nsh.json`'s too).
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-const APP_ID: &str = "com.wow618.app";
-
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub fn run() -> impl std::process::Termination {
     #[cfg(target_os = "linux")]
@@ -26,7 +22,7 @@ pub fn run() -> impl std::process::Termination {
     platform::run_app(
         platform::AppSource::Rust(
             platform::Root::of::<crate::App>()
-                .app_id(APP_ID)
+                .app_id(crate::APP_ID)
                 .main_window(window)
                 .tokens(crate::theme::tokens())
                 .font(
@@ -46,7 +42,7 @@ pub fn run() -> impl std::process::Termination {
         platform::AppOptions {
             title: crate::shell::TITLE.to_owned(),
             #[cfg(any(target_os = "windows", target_os = "linux"))]
-            app_id: APP_ID.to_owned(),
+            app_id: crate::APP_ID.to_owned(),
             size: (1280, 800),
             appearance: platform::Appearance::Dark,
             ..Default::default()

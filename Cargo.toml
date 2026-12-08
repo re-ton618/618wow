@@ -11,6 +11,7 @@ name = "618wow"
 path = "src/main.rs"
 
 [dependencies]
+jiff = "1"
 log = "0.4"
 nsh-core = "=0.8.1"
 # Only the controls (menus, selects, tooltips): none of the editor, plot,
@@ -24,6 +25,9 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger = "0.11"
+# Its storage file, which the command line reads and writes without a
+# window (`storage::open_direct`).
+nsh-engine = { version = "=0.8.1", default-features = false }
 
 # `svg` draws the icons; nothing else of the platforms' optional parts
 # (HTTP, WebView, media, shaders, the updater) is linked yet.
@@ -34,7 +38,6 @@ nsh-platform-windows = { version = "=0.8.1", default-features = false, features 
 nsh-platform-linux = { version = "=0.8.1", default-features = false, features = ["svg"] }
 
 [dev-dependencies]
-nsh-engine = { version = "=0.8.1", default-features = false }
 nsh-testing = { version = "=0.8.1", default-features = false }
 tempfile = "3.20"
 

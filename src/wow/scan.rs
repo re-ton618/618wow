@@ -5,8 +5,11 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
+    mem::take,
     path::Path,
 };
+
+use serde::{Deserialize, Serialize};
 
 use super::{Flavor, Toc, Tracked, toc};
 
@@ -23,13 +26,27 @@ pub(crate) struct Folder {
 }
 
 /// Where an addon can be updated from: its id on each site.
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct Sources {
     pub tukui: Option<i32>,
     pub curse: Option<u32>,
     pub wowi: Option<u32>,
     pub wago: Option<String>,
     pub github: Option<String>,
+}
+
+impl Sources {
+    /// These ids, each missing one filled from `other`.
+    pub(crate) fn or(self, other: Sources) -> Sources {
+        Sources {
+            tukui: self.tukui.or(other.tukui),
+            curse: self.curse.or(other.curse),
+            wowi: self.wowi.or(other.wowi),
+            wago: self.wago.or(other.wago),
+            github: self.github.or(other.github),
+        }
+    }
 }
 
 /// An addon: one folder, or several that come and go together.
@@ -45,6 +62,17 @@ pub(crate) struct Addon {
     pub folders: Vec<String>,
     pub interfaces: Vec<u32>,
     pub sources: Sources,
+}
+
+impl Addon {
+    /// Whether one of its interface numbers is `flavor`'s: the game loads
+    /// it without asking.
+    pub(crate) fn made_for(&self, flavor: Flavor) -> bool {
+        let made_for = flavor.interfaces();
+        self.interfaces
+            .iter()
+            .any(|interface| made_for.contains(interface))
+    }
 }
 
 /// Reads every folder of `addons_dir` that has a TOC file, by name. A
@@ -233,8 +261,46 @@ pub(crate) fn group(folders: Vec<Folder>, tracked: &BTreeMap<String, Tracked>) -
         .into_iter()
         .map(|(main, rest)| addon(&folders, main, &rest))
         .collect();
+    // The ids the app found for an addon win over its TOC files'.
+    for addon in &mut addons {
+        if let Some(entry) = tracked.get(&addon.id) {
+            addon.sources = entry.sources.clone().or(take(&mut addon.sources));
+        }
+    }
     addons.sort_by_cached_key(|addon| addon.name.to_lowercase());
     addons
+}
+
+/// The main folder of the ones a download installed (`installed`, read in
+/// `folders`): the one most of the others' TOC files name in their deps;
+/// then the shortest name; then the first by name.
+pub(crate) fn main_of(folders: &[Folder], installed: &[String]) -> Option<String> {
+    let toc_of = |name: &str| {
+        folders
+            .iter()
+            .find(|folder| folder.name.eq_ignore_ascii_case(name))
+            .map(|folder| &folder.toc)
+    };
+    let needed_by = |name: &str| {
+        installed
+            .iter()
+            .filter(|other| !other.eq_ignore_ascii_case(name))
+            .filter_map(|other| toc_of(other))
+            .filter(|toc| toc.deps.iter().any(|dep| dep.eq_ignore_ascii_case(name)))
+            .count()
+    };
+    installed
+        .iter()
+        .map(|name| {
+            (
+                std::cmp::Reverse(needed_by(name)),
+                name.len(),
+                name.to_lowercase(),
+                name,
+            )
+        })
+        .min()
+        .map(|(_, _, _, name)| name.clone())
 }
 
 /// The addon whose main folder is `folders[main]`, with `rest` (by name).
@@ -250,17 +316,6 @@ fn addon(folders: &[Folder], main: usize, rest: &[usize]) -> Addon {
             .find(|value| !value.is_empty())
             .cloned()
             .unwrap_or_default()
-    };
-    let first_some = |of: fn(&Toc) -> Sources| {
-        all.iter()
-            .map(|folder| of(&folder.toc))
-            .fold(Sources::default(), |held, next| Sources {
-                tukui: held.tukui.or(next.tukui),
-                curse: held.curse.or(next.curse),
-                wowi: held.wowi.or(next.wowi),
-                wago: held.wago.or(next.wago),
-                github: held.github.or(next.github),
-            })
     };
     let title = if root.toc.title.is_empty() {
         root.name.clone()
@@ -295,7 +350,10 @@ fn addon(folders: &[Folder], main: usize, rest: &[usize]) -> Addon {
             .find(|interfaces| !interfaces.is_empty())
             .cloned()
             .unwrap_or_default(),
-        sources: first_some(sources_of),
+        sources: all
+            .iter()
+            .map(|folder| sources_of(&folder.toc))
+            .fold(Sources::default(), Sources::or),
     }
 }
 
@@ -544,6 +602,7 @@ mod tests {
                     file_id: Some(1),
                     file_name: "Questie.zip".into(),
                 }),
+                ..Tracked::default()
             },
         );
         let addons = group(install(), &tracked);
@@ -551,6 +610,56 @@ mod tests {
         assert_eq!(questie.folders, ["Questie", "QuestieDB", "QuestieTrace"]);
         assert_eq!(questie.name, "Questie");
         assert!(!addons.iter().any(|addon| addon.id == "QuestieDB"));
+    }
+
+    #[test]
+    fn the_ids_the_app_found_are_kept_with_the_addon() {
+        let mut tracked = BTreeMap::new();
+        tracked.insert(
+            "QuestieTrace".to_owned(),
+            Tracked {
+                sources: Sources {
+                    curse: Some(7),
+                    ..Sources::default()
+                },
+                ..Tracked::default()
+            },
+        );
+        let addons = group(install(), &tracked);
+        let trace = addons
+            .iter()
+            .find(|addon| addon.id == "QuestieTrace")
+            .unwrap();
+        assert_eq!(trace.sources.curse, Some(7));
+        assert_eq!(trace.folders, ["QuestieTrace"]);
+    }
+
+    #[test]
+    fn the_folder_the_others_need_is_the_main_one() {
+        let names = |list: &[&str]| {
+            list.iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let dbm = [
+            folder("DBM-Core", "## Title: Core\n"),
+            folder("DBM-GUI", "## Title: GUI\n## Dependencies: DBM-Core\n"),
+            folder(
+                "DBM-StatusBarTimers",
+                "## Title: Timers\n## RequiredDeps: DBM-Core\n",
+            ),
+        ];
+        assert_eq!(
+            main_of(
+                &dbm,
+                &names(&["DBM-GUI", "DBM-Core", "DBM-StatusBarTimers"])
+            )
+            .as_deref(),
+            Some("DBM-Core")
+        );
+        let elvui = names(&["ElvUI", "ElvUI_Libraries", "ElvUI_Options"]);
+        assert_eq!(main_of(&install(), &elvui).as_deref(), Some("ElvUI"));
+        assert_eq!(main_of(&install(), &[]), None);
     }
 
     #[test]

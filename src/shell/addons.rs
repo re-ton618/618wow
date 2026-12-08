@@ -292,6 +292,11 @@ pub(super) fn latest_reads(check: Option<&Check>) -> (String, Role, String) {
         ),
         Some(Check::Unavailable(why)) => ("—".to_owned(), theme::TEXT_FAINT, why.clone()),
         Some(Check::Failed(why)) => ("Failed".to_owned(), theme::DANGER, why.clone()),
+        Some(Check::Ignored) => (
+            "Ignored".to_owned(),
+            theme::TEXT_FAINT,
+            "Ignored: not checked for updates.".to_owned(),
+        ),
         None => (String::new(), theme::TEXT_FAINT, String::new()),
     }
 }
@@ -324,6 +329,30 @@ fn row(
             version
         }
     };
+    // Why the game would not load it for this client: no interface number
+    // of the install's flavor.
+    let no_toc = computed(move || {
+        let flavor = store
+            .install
+            .with(|install| install.as_ref().map(|install| install.flavor))?;
+        addon.with(|addon| {
+            let addon = addon.as_ref().filter(|addon| !addon.made_for(flavor))?;
+            let numbers = if addon.interfaces.is_empty() {
+                "none".to_owned()
+            } else {
+                addon
+                    .interfaces
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            Some(format!(
+                "No TOC for {}: made for interface {numbers}.",
+                flavor.label()
+            ))
+        })
+    });
     let check = computed(move || {
         let id = id();
         store.checks.with(|checks| checks.get(&id).cloned())
@@ -409,7 +438,11 @@ fn row(
             cell()
                 .flex_1()
                 .min_w(px(0.0))
-                .tooltip(ui::hint(name))
+                .gap(TAB_GAP)
+                .tooltip(ui::hint(move || match no_toc.get() {
+                    Some(why) => format!("{}\n{why}", name()),
+                    None => name(),
+                }))
                 .child(
                     text(name)
                         .flex_1()
@@ -422,6 +455,12 @@ fn row(
                                 theme::TEXT.get()
                             }
                         }),
+                )
+                .child(
+                    ui::tag("NO TOC")
+                        .flex_none()
+                        .text_color(theme::WARNING)
+                        .style_when(move || no_toc.with(Option::is_none), |style| style.hidden()),
                 ),
         )
         .child(
@@ -483,6 +522,7 @@ fn addon_menu(store: Store, shown: Memo<Rc<Vec<usize>>>, row: usize) -> Vec<Menu
     };
     let updatable = untracked(|| store.update_of(&id).is_some());
     let has_page = untracked(|| store.page_of(&id).is_some());
+    let ignored = untracked(|| store.ignored(&id));
     let id = Rc::<str>::from(id);
     let about = move |does: fn(Store, &str)| {
         let id = id.clone();
@@ -502,6 +542,17 @@ fn addon_menu(store: Store, shown: Memo<Rc<Vec<usize>>>, row: usize) -> Vec<Menu
         "Open folder",
         about(|store, id| store.open_folder(id)),
     ));
+    actions.push(if ignored {
+        ui::menu_row(
+            "Stop ignoring",
+            about(|store, id| store.set_ignored(id, false)),
+        )
+    } else {
+        ui::menu_row(
+            "Ignore updates",
+            about(|store, id| store.set_ignored(id, true)),
+        )
+    });
     let mut rows = vec![ui::menu_row(
         "Show details",
         about(|store, id| store.select(id)),

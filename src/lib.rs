@@ -2,13 +2,18 @@
 //! UI, which `nsh run`, `nsh package` and `cargo run` mount: `nsh.json`'s
 //! `"root"` names [`App`].
 //!
-//! `wow`, `source` and `installer` are plain Rust that knows nothing of
-//! NSH; `store` is the one caller of `source` and `installer`, and the
-//! views (`shell`, `ui`, `theme`) only read and call the store.
+//! `wow`, `source`, `installer` and `ops` are plain Rust that knows
+//! nothing of NSH; `store` (the window) and `cli` (the command line) are
+//! the callers of `ops`, `source` and `installer`, and the views (`shell`,
+//! `ui`, `theme`) only read and call the store.
 
 pub mod app;
 mod assets;
+mod backup;
+#[cfg(not(target_arch = "wasm32"))]
+mod cli;
 mod installer;
+mod ops;
 mod shell;
 mod source;
 mod storage;
@@ -23,8 +28,35 @@ use nsh_core::{desktop::WindowPosition, prelude::*};
 /// left.
 const DEFAULT_SIZE: (f32, f32) = (1280.0, 800.0);
 
+/// The app's id on the platforms that name apps by one (`nsh.json`'s too),
+/// and the name of its data directory.
+pub(crate) const APP_ID: &str = "com.wow618.app";
+
+/// Runs the subcommand the command line names, if it names one, and says
+/// its exit code. `None`: open the window.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn cli() -> Option<std::process::ExitCode> {
+    subcommand().map(std::process::ExitCode::from)
+}
+
+/// [`cli`]'s exit code, as a number.
+#[cfg(not(target_arch = "wasm32"))]
+fn subcommand() -> Option<u8> {
+    if cfg!(test) {
+        // A test binary's arguments are its filters.
+        return None;
+    }
+    cli::run(std::env::args().skip(1).collect())
+}
+
 #[native_module("618wow/native")]
 fn native(registry: &mut Registry) {
+    // The one code of the crate NSH's own runners call before the window:
+    // a subcommand runs and exits here.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(code) = subcommand() {
+        std::process::exit(i32::from(code));
+    }
     registry.register::<App>().assets(assets!());
 }
 

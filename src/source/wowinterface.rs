@@ -11,6 +11,8 @@ struct File {
     version: String,
     file_name: String,
     download_uri: String,
+    #[serde(default)]
+    change_log: String,
 }
 
 /// The newest file of each of `ids`, in order.
@@ -41,6 +43,7 @@ fn pick(files: &[File], id: u32) -> Found {
         file_name: file.file_name.clone(),
         download_url: Some(file.download_uri.clone()),
         page_url: Some(format!("https://www.wowinterface.com/downloads/info{id}")),
+        changelog: (!file.change_log.trim().is_empty()).then(|| file.change_log.clone()),
     })
 }
 

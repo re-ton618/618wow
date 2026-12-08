@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use super::{Check, Found, Latest, SourceKind, http};
+use super::{Channel, Check, Found, Latest, SourceKind, http};
 use crate::wow::Flavor;
 
 /// Words in a zip's name that say it is for some flavor.
@@ -19,6 +19,9 @@ struct Release {
     prerelease: bool,
     #[serde(default)]
     assets: Vec<Asset>,
+    /// The release's notes, in Markdown.
+    #[serde(default)]
+    body: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -27,9 +30,9 @@ struct Asset {
     browser_download_url: String,
 }
 
-/// The newest release of `repo` (`owner/name`) with a zip for `flavor`.
-/// `token` lifts GitHub's limit on requests, where there is one.
-pub(crate) fn latest(repo: &str, flavor: Flavor, token: &str) -> Found {
+/// The newest release of `repo` (`owner/name`) with a zip for `flavor` on
+/// `channel`. `token` lifts GitHub's limit on requests, where there is one.
+pub(crate) fn latest(repo: &str, flavor: Flavor, token: &str, channel: Channel) -> Found {
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
     let bearer = format!("Bearer {token}");
     let mut headers = vec![("Accept", "application/vnd.github+json")];
@@ -44,14 +47,16 @@ pub(crate) fn latest(repo: &str, flavor: Flavor, token: &str) -> Found {
             Some(404) => Check::Unavailable("No such GitHub repository.".to_owned()),
             _ => Check::Failed(failure.said),
         })?;
-    pick(&releases, flavor).ok_or_else(|| Check::Unavailable("No release on GitHub.".to_owned()))
+    pick(&releases, flavor, channel)
+        .ok_or_else(|| Check::Unavailable("No release on GitHub.".to_owned()))
 }
 
-/// The first published release with a zip for `flavor`.
-fn pick(releases: &[Release], flavor: Flavor) -> Option<Latest> {
+/// The first published release with a zip for `flavor`; prereleases count
+/// past the stable channel.
+fn pick(releases: &[Release], flavor: Flavor, channel: Channel) -> Option<Latest> {
     releases
         .iter()
-        .filter(|release| !release.draft && !release.prerelease)
+        .filter(|release| !release.draft && (channel != Channel::Stable || !release.prerelease))
         .find_map(|release| {
             let asset = pick_asset(&release.assets, flavor)?;
             Some(Latest {
@@ -61,6 +66,7 @@ fn pick(releases: &[Release], flavor: Flavor) -> Option<Latest> {
                 file_name: asset.name.clone(),
                 download_url: Some(asset.browser_download_url.clone()),
                 page_url: Some(release.html_url.clone()),
+                changelog: release.body.clone().filter(|body| !body.trim().is_empty()),
             })
         })
 }
@@ -159,6 +165,7 @@ mod tests {
             draft,
             prerelease,
             assets: assets(names),
+            body: None,
         };
         let releases = [
             release("v3", true, false, &["a.zip"]),
@@ -166,7 +173,7 @@ mod tests {
             release("v2", false, false, &["notes.txt"]),
             release("v1", false, false, &["a.zip"]),
         ];
-        let latest = pick(&releases, Flavor::Forever).unwrap();
+        let latest = pick(&releases, Flavor::Forever, Channel::Stable).unwrap();
         assert_eq!(latest.version, "1");
         assert_eq!(
             latest.download_url.as_deref(),
@@ -176,5 +183,7 @@ mod tests {
             latest.page_url.as_deref(),
             Some("https://github.com/a/b/releases/tag/v1")
         );
+        let beta = pick(&releases, Flavor::Forever, Channel::Beta).unwrap();
+        assert_eq!(beta.version, "2.1");
     }
 }

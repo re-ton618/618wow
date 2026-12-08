@@ -3,9 +3,9 @@
 //! no install is found.
 //!
 //! ```text
-//! ┌────────┬───────────┬────────┬──────┬──────────────────┬───┬───┬───┐
-//! │ 618WOW │ Forever ▾ │ Export │      │ ⌕ Search addons  │ ↻ │ ⚙ │ × │  40, SURFACE
-//! └────────┴───────────┴────────┴──────┴──────────────────┴───┴───┴───┘
+//! ┌────────┬───────────┬────────┬─────┬────┬──────────────────┬───┬───┬───┐
+//! │ 618WOW │ Forever ▾ │ Export │ Add │    │ ⌕ Search addons  │ ↻ │ ⚙ │ × │  40, SURFACE
+//! └────────┴───────────┴────────┴─────┴────┴──────────────────┴───┴───┴───┘
 //!   8
 //! ┌───────────┬─────────┬──────────────┬────────────┐  ┌──────────────────┐
 //! │ Installed │ Updates │              │ Update all │  │ ElvUI Forever    │  32, SURFACE
@@ -16,8 +16,10 @@
 //! ```
 
 mod addons;
+mod backups;
 mod detail;
 mod everything_bar;
+mod install;
 mod parts;
 mod settings;
 #[cfg(test)]

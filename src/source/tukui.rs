@@ -53,6 +53,7 @@ fn pick(addons: &[Addon], id: i32, flavor: Flavor) -> Found {
         file_name: format!("{}-{}.zip", addon.slug, addon.version),
         download_url: Some(addon.url.clone()),
         page_url: addon.web_url.clone(),
+        changelog: None,
     })
 }
 

@@ -146,7 +146,7 @@ fn directives(value: &str) -> (&str, Option<Vec<String>>) {
 }
 
 /// The `owner/repo` of the GitHub URL in `value`, if there is one.
-fn github_repo(value: &str) -> Option<String> {
+pub(crate) fn github_repo(value: &str) -> Option<String> {
     const HOST: &str = "github.com/";
     let at = value.find(HOST)?;
     let path = value[at + HOST.len()..]

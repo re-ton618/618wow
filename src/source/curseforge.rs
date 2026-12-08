@@ -1,20 +1,23 @@
 //! CurseForge: needs the user's own API key. Its mods are asked for in
 //! batches; a mod whose latest files hold none for the flavor is asked for
-//! its files for it.
+//! its files for it. Folders that name no site are asked about by their
+//! fingerprints.
 
 use serde::Deserialize;
 
 use super::{
-    Check, Found, Latest, SourceKind,
+    Channel, Check, Found, Latest, SourceKind,
     http::{self, Failure},
 };
-use crate::wow::Flavor;
+use crate::wow::{Flavor, Installed};
 
 const API: &str = "https://api.curseforge.com/v1";
 /// The most mods asked for in one request.
 const BATCH: usize = 50;
-/// A file released as final, not beta or alpha.
+/// A file's release type: final, beta, alpha.
 const RELEASE: u8 = 1;
+const BETA: u8 = 2;
+const ALPHA: u8 = 3;
 
 #[derive(Deserialize)]
 struct Mods {
@@ -25,6 +28,8 @@ struct Mods {
 #[serde(rename_all = "camelCase")]
 struct Mod {
     id: u32,
+    #[serde(default)]
+    slug: String,
     links: Links,
     #[serde(default)]
     latest_files: Vec<File>,
@@ -55,6 +60,83 @@ struct File {
     game_versions: Vec<String>,
     #[serde(default)]
     sortable_game_versions: Vec<Sortable>,
+    /// The folders it holds, each with its fingerprint.
+    #[serde(default)]
+    modules: Vec<Module>,
+}
+
+#[derive(Deserialize)]
+struct Module {
+    name: String,
+    fingerprint: u32,
+}
+
+#[derive(Deserialize)]
+struct Fingerprints {
+    data: Matches,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Matches {
+    #[serde(default)]
+    exact_matches: Vec<Match>,
+}
+
+#[derive(Deserialize)]
+struct Match {
+    /// The mod's id.
+    id: u32,
+    file: File,
+}
+
+/// A folder CurseForge knows by its fingerprint: its mod, the file it is
+/// of, and that file's folders.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Known {
+    pub fingerprint: u32,
+    pub curse: u32,
+    pub installed: Installed,
+    pub folders: Vec<String>,
+}
+
+/// What CurseForge knows of the folders whose fingerprints are
+/// `fingerprints`: one [`Known`] for each it knows.
+pub(crate) fn identify(fingerprints: &[u32], key: &str) -> Result<Vec<Known>, String> {
+    let headers = [("x-api-key", key), ("Accept", "application/json")];
+    let body = serde_json::json!({ "fingerprints": fingerprints });
+    let answer: Fingerprints =
+        http::post(&format!("{API}/fingerprints/1"), &headers, &body).map_err(said)?;
+    Ok(known(&answer.data.exact_matches, fingerprints))
+}
+
+/// One [`Known`] for each of `fingerprints` among the folders of
+/// `matches`' files; the first match wins.
+fn known(matches: &[Match], fingerprints: &[u32]) -> Vec<Known> {
+    fingerprints
+        .iter()
+        .filter_map(|&fingerprint| {
+            let found = matches.iter().find(|found| {
+                found
+                    .file
+                    .modules
+                    .iter()
+                    .any(|module| module.fingerprint == fingerprint)
+            })?;
+            let latest = latest_of(&found.file, None);
+            Some(Known {
+                fingerprint,
+                curse: found.id,
+                installed: latest.installed(),
+                folders: found
+                    .file
+                    .modules
+                    .iter()
+                    .map(|module| module.name.clone())
+                    .collect(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -63,17 +145,18 @@ struct Sortable {
     game_version_type_id: Option<u32>,
 }
 
-/// The newest file of each of `ids` for `flavor`, in order.
-pub(crate) fn latest(ids: &[u32], flavor: Flavor, key: &str) -> Vec<Found> {
+/// The newest file of each of `ids` for `flavor` on its channel, in order.
+pub(crate) fn latest(ids: &[(u32, Channel)], flavor: Flavor, key: &str) -> Vec<Found> {
     let headers = [("x-api-key", key), ("Accept", "application/json")];
     let mut found = Vec::with_capacity(ids.len());
     for batch in ids.chunks(BATCH) {
-        let body = serde_json::json!({ "modIds": batch });
+        let mod_ids: Vec<u32> = batch.iter().map(|(id, _)| *id).collect();
+        let body = serde_json::json!({ "modIds": mod_ids });
         match http::post::<Mods>(&format!("{API}/mods"), &headers, &body) {
             Ok(mods) => found.extend(
                 batch
                     .iter()
-                    .map(|&id| answer(&mods.data, id, flavor, &headers)),
+                    .map(|&(id, channel)| answer(&mods.data, id, flavor, channel, &headers)),
             ),
             Err(failure) => {
                 let check = failed(failure);
@@ -84,22 +167,53 @@ pub(crate) fn latest(ids: &[u32], flavor: Flavor, key: &str) -> Vec<Found> {
     found
 }
 
+/// The mod whose page is `…/wow/addons/<slug>`: its id and newest file for
+/// `flavor` on `channel`.
+pub(crate) fn by_slug(
+    slug: &str,
+    flavor: Flavor,
+    key: &str,
+    channel: Channel,
+) -> Result<(u32, Latest), Check> {
+    let headers = [("x-api-key", key), ("Accept", "application/json")];
+    let url = format!("{API}/mods/search?gameId=1&classId=1&slug={slug}");
+    let mods: Mods = http::get(&url, &headers).map_err(failed)?;
+    let id = mods
+        .data
+        .iter()
+        .find(|found| found.slug.eq_ignore_ascii_case(slug))
+        .map(|found| found.id)
+        .ok_or_else(|| Check::Unavailable("Not on CurseForge.".to_owned()))?;
+    answer(&mods.data, id, flavor, channel, &headers).map(|latest| (id, latest))
+}
+
 /// What a failed request says.
-fn failed(failure: Failure) -> Check {
+fn said(failure: Failure) -> String {
     match failure.status {
-        Some(401 | 403) => Check::Failed("CurseForge refused the API key.".to_owned()),
-        _ => Check::Failed(failure.said),
+        Some(401 | 403) => "CurseForge refused the API key.".to_owned(),
+        _ => failure.said,
     }
 }
 
-/// The newest file of the mod `id` for `flavor`: among its latest files,
-/// else among its files for the flavor.
-fn answer(mods: &[Mod], id: u32, flavor: Flavor, headers: &[(&str, &str)]) -> Found {
+/// The check a failed request makes.
+fn failed(failure: Failure) -> Check {
+    Check::Failed(said(failure))
+}
+
+/// The newest file of the mod `id` for `flavor` on `channel`: among its
+/// latest files, else among its files for the flavor.
+fn answer(
+    mods: &[Mod],
+    id: u32,
+    flavor: Flavor,
+    channel: Channel,
+    headers: &[(&str, &str)],
+) -> Found {
     let Some(found) = mods.iter().find(|found| found.id == id) else {
         return Err(Check::Unavailable("Not on CurseForge.".to_owned()));
     };
     let page = found.links.website_url.clone();
-    if let Some(file) = pick(&found.latest_files, flavor) {
+    if let Some(file) = pick(&found.latest_files, flavor, channel) {
         return Ok(latest_of(file, page));
     }
     let url = format!(
@@ -107,13 +221,14 @@ fn answer(mods: &[Mod], id: u32, flavor: Flavor, headers: &[(&str, &str)]) -> Fo
         flavor.curse_type()
     );
     let files: Files = http::get(&url, headers).map_err(failed)?;
-    pick(&files.data, flavor)
+    pick(&files.data, flavor, channel)
         .map(|file| latest_of(file, page))
         .ok_or_else(|| Check::Unavailable(format!("No {} file on CurseForge.", flavor.label())))
 }
 
-/// The newest of `files` made for `flavor`, a release where there is one.
-fn pick(files: &[File], flavor: Flavor) -> Option<&File> {
+/// The newest of `files` made for `flavor` that `channel` allows, else the
+/// newest made for it.
+fn pick(files: &[File], flavor: Flavor, channel: Channel) -> Option<&File> {
     let made_for = |file: &&File| {
         file.sortable_game_versions
             .iter()
@@ -125,12 +240,19 @@ fn pick(files: &[File], flavor: Flavor) -> Option<&File> {
                     .any(|start| version.starts_with(start))
             })
     };
+    let most = match channel {
+        Channel::Stable => RELEASE,
+        Channel::Beta => BETA,
+        Channel::Alpha => ALPHA,
+    };
+    let newest = |a: &&File, b: &&File| (&a.file_date, a.id).cmp(&(&b.file_date, b.id));
     let fitting: Vec<&File> = files.iter().filter(made_for).collect();
-    let released = fitting.iter().any(|file| file.release_type == RELEASE);
     fitting
-        .into_iter()
-        .filter(|file| !released || file.release_type == RELEASE)
-        .max_by(|a, b| (&a.file_date, a.id).cmp(&(&b.file_date, b.id)))
+        .iter()
+        .copied()
+        .filter(|file| file.release_type <= most)
+        .max_by(newest)
+        .or_else(|| fitting.iter().copied().max_by(newest))
 }
 
 fn latest_of(file: &File, page_url: Option<String>) -> Latest {
@@ -146,7 +268,22 @@ fn latest_of(file: &File, page_url: Option<String>) -> Latest {
         file_name: file.file_name.clone(),
         download_url: file.download_url.clone(),
         page_url,
+        changelog: None,
     }
+}
+
+/// The notes on the file `file_id` of the mod `mod_id`, as CurseForge
+/// keeps them (HTML).
+pub(crate) fn changelog(mod_id: u32, file_id: u64, key: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Changelog {
+        data: String,
+    }
+    let headers = [("x-api-key", key), ("Accept", "application/json")];
+    let url = format!("{API}/mods/{mod_id}/files/{file_id}/changelog");
+    http::get::<Changelog>(&url, &headers)
+        .map(|changelog| changelog.data)
+        .map_err(said)
 }
 
 #[cfg(test)]
@@ -177,15 +314,24 @@ mod tests {
     fn the_newest_release_for_the_flavor_is_picked() {
         let mods: Mods = serde_json::from_str(MODS).unwrap();
         let files = &mods.data[0].latest_files;
-        let file = pick(files, Flavor::Forever).unwrap();
+        let file = pick(files, Flavor::Forever, Channel::Stable).unwrap();
         assert_eq!(file.id, 101);
         let latest = latest_of(file, mods.data[0].links.website_url.clone());
         assert_eq!(latest.version, "Questie 12.18.0");
         assert_eq!(latest.file_id, Some(101));
         // The author keeps it off other apps: no URL is made up.
         assert_eq!(latest.download_url, None);
-        assert_eq!(pick(files, Flavor::Classic).unwrap().id, 103);
-        assert!(pick(files, Flavor::Retail).is_none());
+        assert_eq!(
+            pick(files, Flavor::Classic, Channel::Stable).unwrap().id,
+            103
+        );
+        assert!(pick(files, Flavor::Retail, Channel::Stable).is_none());
+        // A newer beta on the beta channel; nothing newer on the alpha's.
+        assert_eq!(pick(files, Flavor::Forever, Channel::Beta).unwrap().id, 102);
+        assert_eq!(
+            pick(files, Flavor::Forever, Channel::Alpha).unwrap().id,
+            102
+        );
         // Only betas: the newest beta.
         let betas: Vec<File> = serde_json::from_str::<Mods>(MODS)
             .unwrap()
@@ -195,10 +341,40 @@ mod tests {
             .into_iter()
             .filter(|file| file.release_type != RELEASE)
             .collect();
-        assert_eq!(pick(&betas, Flavor::Forever).unwrap().id, 102);
         assert_eq!(
-            answer(&mods.data, 1, Flavor::Forever, &[]),
+            pick(&betas, Flavor::Forever, Channel::Stable).unwrap().id,
+            102
+        );
+        assert_eq!(
+            answer(&mods.data, 1, Flavor::Forever, Channel::Stable, &[]),
             Err(Check::Unavailable("Not on CurseForge.".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_fingerprint_finds_its_mod_file_and_folders() {
+        let answer = r#"{"data":{"isCacheBuilt":true,"exactMatches":[{
+            "id": 61284,
+            "file": {"id": 7001, "displayName": "Details 20261124", "fileName": "Details.zip",
+                     "releaseType": 1, "fileDate": "2026-11-24T10:00:00Z", "downloadUrl": null,
+                     "modules": [{"name": "Details", "fingerprint": 11},
+                                 {"name": "Details_Compare2", "fingerprint": 12}]}
+        }],"exactFingerprints":[11],"partialMatches":[]}}"#;
+        let answer: Fingerprints = serde_json::from_str(answer).unwrap();
+        let found = known(&answer.data.exact_matches, &[11, 99]);
+        assert_eq!(
+            found,
+            [Known {
+                fingerprint: 11,
+                curse: 61284,
+                installed: Installed {
+                    source: SourceKind::CurseForge,
+                    version: "Details 20261124".to_owned(),
+                    file_id: Some(7001),
+                    file_name: "Details.zip".to_owned(),
+                },
+                folders: vec!["Details".to_owned(), "Details_Compare2".to_owned()],
+            }]
         );
     }
 

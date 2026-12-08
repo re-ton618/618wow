@@ -13,10 +13,23 @@
   drives, or a folder you pick) and lists the addons of each flavor.
 - Reads every addon from its TOC files and groups the folders of one
   download into one addon (ElvUI's three folders are one row).
-- Checks for updates on Tukui, WoWInterface, CurseForge (with your own API
-  key) and GitHub, then updates one addon or all of them.
+- Recognises addons whose TOC files name no site by their CurseForge
+  fingerprint (with a CurseForge key).
+- Checks for updates on Tukui, WoWInterface, CurseForge and Wago (each with
+  your own API key) and GitHub, then updates one addon or all of them.
+  Each addon follows the default release channel (Settings) or its own:
+  stable, beta or alpha. An addon can be set aside from updates (its menu,
+  *Ignore updates*).
+- Installs an addon from a pasted CurseForge, WoWInterface, GitHub or Wago
+  link (*Add* in the bar).
+- Shows the changelog of an addon's newest build in its details, and tags
+  an addon whose TOC files name no interface of the install's game version
+  (`NO TOC`).
 - Removes an addon after asking again, in place. Your addon settings in
-  `WTF` are never touched.
+  `WTF` are only touched when you restore a backup of them.
+- Backs up the settings (`WTF`) as timestamped zips in
+  `<flavor>/618wow-backups`, and restores one after asking again (Export ›
+  *Settings backups…*); restoring backs up the current settings first.
 - Exports the addon list as JSON, to the clipboard or a file.
 - 25 themes, switched live from Settings.
 
@@ -31,9 +44,28 @@ cargo run --release                                  # finds your installs
 cargo run --release -- "path/to/World of Warcraft"   # opens that one
 ```
 
-CurseForge addons are only checked once you add an API key in Settings
-(get one at [console.curseforge.com](https://console.curseforge.com)). A
-GitHub token is optional; it lifts GitHub's rate limit.
+CurseForge and Wago addons are only checked once you add an API key in
+Settings (get one at [console.curseforge.com](https://console.curseforge.com)
+or [addons.wago.io](https://addons.wago.io)). A GitHub token is optional; it
+lifts GitHub's rate limit.
+
+### Command line
+
+Without a window, against the install the window would open (or the one
+`--install` names), keeping what it changes where the window reads it:
+
+```sh
+618wow list                       # name, version, source, flags; a line each
+618wow update --all               # or: 618wow update <addon>…
+618wow install <link>             # a CurseForge, WoWInterface, GitHub or Wago page
+618wow backup                     # zips WTF into 618wow-backups
+618wow help
+```
+
+Each takes `--install <folder>` and `--flavor <forever|retail|classic|classicera|anniversary>`.
+Exit codes: 0 done, 1 something failed, 2 a wrong command line. Run it
+with the window closed: an open window keeps its own copy of what was
+installed and writes it back over the command line's on its next change.
 
 ## Keyboard
 
@@ -47,15 +79,17 @@ GitHub token is optional; it lifts GitHub's rate limit.
 
 ```sh
 cargo run      # the desktop build
-cargo test     # the TOC reader, grouping, sites, installer and UI, headless, offline
+cargo test     # the TOC reader, grouping, fingerprints, sites, installer, backups, CLI and UI, headless, offline
 ```
 
 | Module | Holds |
 | --- | --- |
 | `src/wow/` | The game on disk: installs, flavors, TOC files, grouping. No UI. |
-| `src/source/` | The update sites. No UI. |
+| `src/source/` | The update sites, and links to their pages. No UI. |
 | `src/installer.rs` | Unpacking a download into AddOns, and removing. No UI. |
+| `src/ops.rs`, `src/backup.rs` | Updating, installing from a link, settings backups: shared by the window and the command line. No UI. |
 | `src/store.rs` | The app's state and every action, run off the UI thread. |
+| `src/cli.rs` | The command line. |
 | `src/shell/`, `src/ui/` | The window and its shared controls. |
 | `src/theme.rs`, `themes/*.json` | The color roles, and one file per theme. |
 

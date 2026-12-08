@@ -191,3 +191,66 @@ fn removing_asks_again_then_deletes_the_addons_folders() {
     assert!(root.join("_forever_/WTF/keep").exists());
     app.wait_for("Select an addon.").unwrap();
 }
+
+#[test]
+fn a_link_to_no_known_site_says_so_in_the_add_panel() {
+    let (_dir, root) = install();
+    let mut app = start(&[&root]);
+    app.wait_for("label:ElvUI Forever").unwrap();
+    app.press("id:add-button").unwrap();
+    app.wait_for("id:install-link").unwrap();
+    app.type_text("id:install-link", "not a link").unwrap();
+    app.press("id:install-go").unwrap();
+    app.wait_for("Not a CurseForge, WoWInterface, GitHub or Wago addon link.")
+        .unwrap();
+}
+
+#[test]
+fn an_ignored_addon_says_so_and_stays_ignored() {
+    let (_dir, root) = install();
+    let settings = serde_json::json!({ "roots": [root.display().to_string()] });
+    let storage = MemoryStorage::new(Some((SETTINGS_KEY.to_owned(), settings.to_string())));
+    let mut app = Headless::start(desktop(storage.clone())).unwrap();
+    app.wait_for("label:Plain Addon").unwrap();
+    app.right_click("label:Plain Addon").unwrap();
+    app.press("Ignore updates").unwrap();
+    app.wait_for("label:Plain Addon >> text:Ignored").unwrap();
+    drop(app);
+
+    let mut app = Headless::start(desktop(storage)).unwrap();
+    app.wait_for("label:Plain Addon >> text:Ignored").unwrap();
+    assert!(!on_screen(&app, "label:RatingBuster >> text:Ignored"));
+}
+
+#[test]
+fn the_settings_are_backed_up_and_restored_from_the_backups_panel() {
+    let (_dir, root) = install();
+    let flavor = root.join("_forever_");
+    let mut app = start(&[&root]);
+    app.wait_for("label:ElvUI Forever").unwrap();
+    app.press("id:export-menu").unwrap();
+    app.press("Settings backups…").unwrap();
+    app.wait_for("No backups yet.").unwrap();
+    app.press("id:backup-now").unwrap();
+    app.wait_for("text:/^Settings backed up: WTF-/").unwrap();
+    let zips: Vec<String> = fs::read_dir(flavor.join("618wow-backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(zips.len(), 1, "{zips:?}");
+
+    fs::write(flavor.join("WTF/keep"), "changed").unwrap();
+    app.wait_for(&format!("id:restore-{}", zips[0])).unwrap();
+    app.press(&format!("id:restore-{}", zips[0])).unwrap();
+    app.press("id:restore-confirm").unwrap();
+    app.wait_for("text:/^Settings restored from /").unwrap();
+    assert_eq!(fs::read_to_string(flavor.join("WTF/keep")).unwrap(), "");
+}
+
+#[test]
+fn an_addon_with_no_toc_for_the_flavor_is_tagged() {
+    let (_dir, root) = install();
+    let mut app = start(&[&root]);
+    app.wait_for("label:Plain Addon >> text:NO TOC").unwrap();
+    assert!(!on_screen(&app, "label:ElvUI Forever >> text:NO TOC"));
+}
