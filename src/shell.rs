@@ -1,0 +1,110 @@
+//! The app's window: the Everything Bar over the addons of the install
+//! shown and the detail of the one selected, or over the entry form while
+//! no install is found.
+//!
+//! ```text
+//! ┌────────┬───────────┬────────┬──────┬──────────────────┬───┬───┬───┐
+//! │ 618WOW │ Forever ▾ │ Export │      │ ⌕ Search addons  │ ↻ │ ⚙ │ × │  40, SURFACE
+//! └────────┴───────────┴────────┴──────┴──────────────────┴───┴───┴───┘
+//!   8
+//! ┌───────────┬─────────┬──────────────┬────────────┐  ┌──────────────────┐
+//! │ Installed │ Updates │              │ Update all │  │ ElvUI Forever    │  32, SURFACE
+//! ├───────────┴─────────┴──────────────┴────────────┤  ├──────────────────┤
+//! │ NAME          INSTALLED   LATEST   SOURCE        │8 │ Version  v16.02  │
+//! │ the addons                                       │  │ …                │
+//! └──────────────────────────────────────────────────┘  └──────────────────┘
+//! ```
+
+mod addons;
+mod detail;
+mod everything_bar;
+mod parts;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod welcome;
+mod window_frame;
+
+use nsh_core::{
+    desktop::{WindowAttributes, WindowFrameStyle},
+    prelude::*,
+};
+
+use crate::{
+    store::{Store, Tab},
+    theme, ui,
+    wow::Install,
+};
+
+/// What the window is called.
+pub(crate) const TITLE: &str = "618wow";
+/// The least the window gets: the list, and the detail region beside it.
+const MIN_WINDOW_SIZE: (f32, f32) = (840.0, 520.0);
+/// The default text of the app.
+const TEXT_SIZE: Points = px(11.0);
+
+/// The window's attributes: frameless on every target, the Everything Bar
+/// being its title bar.
+pub(crate) fn window_attributes() -> WindowAttributes {
+    let mut attributes = WindowAttributes::default();
+    attributes.frame = Some(WindowFrameStyle::None);
+    attributes.min_size = Some(Some(size(px(MIN_WINDOW_SIZE.0), px(MIN_WINDOW_SIZE.1))));
+    attributes
+}
+
+/// The app's root view.
+pub(crate) fn shell() -> impl IntoElement {
+    // Before any scroll view is drawn.
+    ui::use_app_scrollbars();
+    // Before anything that renders: making it draws the app in its saved
+    // theme. Every view is handed it.
+    let store = Store::new();
+    let search = element_ref();
+
+    on_key("f5", move |_| store.refresh());
+    on_key("mod+1", move |_| store.show(Tab::Installed));
+    on_key("mod+2", move |_| store.show(Tab::Updates));
+    on_key("mod+f", move |_| search.focus());
+    on_key("mod+k", move |_| search.focus());
+
+    // Each install gets a workspace of its own: opening another starts its
+    // lists at their tops.
+    let open = computed(move || {
+        store
+            .install
+            .with(|install| install.as_ref().map(Install::key))
+    });
+    let body = dynamic(move || {
+        if !store.ready.get() {
+            return view().flex_1().into_element();
+        }
+        match open.get() {
+            Some(_) => workspace(store).into_element(),
+            None => welcome::form(store).into_element(),
+        }
+    });
+
+    view()
+        .flex_1()
+        .flex_col()
+        .p(ui::REGION_GAP)
+        .gap(ui::REGION_GAP)
+        .bg(theme::BACKGROUND)
+        .text_color(theme::TEXT)
+        .font_family("IBM Plex Mono")
+        .text_size(TEXT_SIZE)
+        .child(everything_bar::bar(store, search))
+        .child(body)
+        .children(window_frame::resize_edges())
+}
+
+/// The two regions of an install: its addons, and the one selected.
+fn workspace(store: Store) -> View {
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .flex_row()
+        .gap(ui::REGION_GAP)
+        .child(addons::region(store))
+        .child(detail::region(store))
+}

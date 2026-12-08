@@ -1,0 +1,134 @@
+//! The Settings panel, which the Everything Bar's gear opens: the theme,
+//! and the user's keys to the sites that want one.
+
+use nsh_base::SelectItem;
+use nsh_core::prelude::*;
+
+use crate::{
+    source::Keys,
+    store::Store,
+    theme::{self, ActiveTheme},
+    ui::{self, Tone},
+};
+
+const PANEL_WIDTH: Points = px(400.0);
+/// A key row's `Save` cell.
+const SAVE_WIDTH: Points = px(60.0);
+
+/// The Settings panel, below the right end of `anchor`.
+pub(super) fn panel(
+    store: Store,
+    anchor: &ElementRef,
+    on_close: impl Fn() + Clone + 'static,
+) -> Overlay {
+    let body = view()
+        .test_id("settings")
+        .flex_col()
+        .child(theme_row(store.theme))
+        .child(key_row(
+            store,
+            "CurseForge",
+            "API key",
+            "curseforge-key",
+            |keys| &mut keys.curseforge,
+        ))
+        .child(key_row(
+            store,
+            "GitHub",
+            "Token (optional)",
+            "github-token",
+            |keys| &mut keys.github,
+        ));
+    ui::floating_panel(anchor, PANEL_WIDTH, "Settings", on_close, body)
+}
+
+/// A key to a site: its masked field, and the cell that saves it while it
+/// differs from the one saved. Return in the field saves it too.
+fn key_row(
+    store: Store,
+    name: &'static str,
+    placeholder: &'static str,
+    id: &'static str,
+    key: fn(&mut Keys) -> &mut String,
+) -> View {
+    let saved = move || {
+        let mut keys = store.keys.get();
+        std::mem::take(key(&mut keys))
+    };
+    let draft = signal(untracked(saved));
+    let changed = move || draft.with(|draft| draft.trim().to_owned()) != saved();
+    let save = move || {
+        let mut keys = store.keys.get_untracked();
+        *key(&mut keys) = draft.get_untracked();
+        store.set_keys(&keys.curseforge, &keys.github);
+    };
+    ui::label_column_row(name)
+        .h(ui::ROW_HEIGHT + ui::EDGE)
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .child(
+            ui::text_field(draft)
+                .masked(true)
+                .flex_1()
+                .h_full()
+                .border_l_1()
+                .border_color(theme::BORDER)
+                .placeholder(placeholder)
+                .label(format!("{name} {placeholder}"))
+                .test_id(id)
+                .on_submit(move |_: &str| save()),
+        )
+        .child(
+            ui::button(
+                move || if changed() { "Save" } else { "Saved" }.to_owned(),
+                Tone::Accent,
+            )
+            .w(SAVE_WIDTH)
+            .flex_none()
+            .justify_center()
+            .border_l_1()
+            .border_color(theme::BORDER)
+            .label(format!("Save the {name} key"))
+            .test_id(&format!("{id}-save"))
+            .disabled(move || !changed())
+            .on_press(save),
+        )
+}
+
+/// "Theme", then the previous theme button, a dropdown of every theme
+/// showing the current one, and the next theme button. The buttons wrap
+/// around at either end of the list.
+fn theme_row(active: ActiveTheme) -> View {
+    let items: Vec<SelectItem> = theme::all()
+        .iter()
+        .map(|theme| SelectItem::new(theme.id, theme.name.clone()))
+        .collect();
+    let picker = ui::dropdown(
+        move || items.clone(),
+        move || SharedString::from(active.get().id),
+        move || active.get().name.clone(),
+        move |id| active.select(id),
+        "Theme",
+    );
+    ui::label_column_row("Theme")
+        .child(step(active, -1, "‹", "Previous theme"))
+        .child(picker)
+        .child(step(active, 1, "›", "Next theme"))
+}
+
+/// A square button that switches `by` themes along the list.
+fn step(active: ActiveTheme, by: isize, glyph: &'static str, label: &'static str) -> View {
+    ui::button(glyph, Tone::Normal)
+        .w(ui::ROW_HEIGHT)
+        .flex_none()
+        .justify_center()
+        .border_l_1()
+        .border_color(theme::BORDER)
+        .label(label)
+        .test_id(if by < 0 {
+            "theme-previous"
+        } else {
+            "theme-next"
+        })
+        .on_press(move || active.step(by))
+}
