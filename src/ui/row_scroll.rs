@@ -15,7 +15,7 @@
 //! never show blank. Sideways scrolling, where a list has any, stays the
 //! platform's.
 //!
-//! The list must be a `virtual_list` of rows all one height (no header,
+//! The list must be a `list` of rows all one height (no header,
 //! footer, padding or separators), given to [`RowScroll::drive`].
 
 use std::{
@@ -205,7 +205,7 @@ impl RowScroll {
     /// together so none is missed. The platform neither scrolls it nor
     /// draws its bar, the wheel over it goes here, and its laid-out height
     /// is the viewport.
-    pub(crate) fn drive(self, list: VirtualList) -> VirtualList {
+    pub(crate) fn drive(self, list: List) -> List {
         list.scrollable(false)
             .scrollbar(false)
             .on_layout(move |bounds: &Bounds<Points>| self.viewport.set(bounds.size.height.0))
@@ -216,7 +216,7 @@ impl RowScroll {
     /// offset's bar, named `label`: the bar lies over the rows' right edge,
     /// and the scroll keys are the list's while the pointer is in the
     /// frame. For a list with nothing else around its rows.
-    pub(crate) fn frame(self, frame: View, list: VirtualList, label: &'static str) -> View {
+    pub(crate) fn frame(self, frame: View, list: List, label: &'static str) -> View {
         self.watch(frame)
             .relative()
             .flex_col()

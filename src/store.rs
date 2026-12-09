@@ -1622,7 +1622,7 @@ impl Store {
             return;
         };
         let said = Self::listed_said(only.is_some(), "copied", count);
-        let written = set_clipboard(list);
+        let written = set_clipboard_text(list);
         self.owner.run(|| {
             spawn(async move {
                 if written.await == ClipboardWrite::Failed {
@@ -1711,7 +1711,7 @@ impl Store {
     pub(crate) fn import_clipboard(self) {
         self.owner.run(|| {
             spawn(async move {
-                let text = clipboard_string().await;
+                let text = clipboard_text().await;
                 if text.trim().is_empty() {
                     self.say(Voice::Failed, "The clipboard holds no text.");
                 } else {

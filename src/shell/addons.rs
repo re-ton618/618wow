@@ -298,7 +298,7 @@ fn list(store: Store, tab: Tab, shown: Memo<Rc<Vec<usize>>>, narrow: Memo<bool>)
         }
     };
     let list = scroll
-        .drive(virtual_list(
+        .drive(nsh_core::element::list(
             move || count.get(),
             move |at| row(store, shown, menu, narrow, at),
         ))
