@@ -266,13 +266,15 @@ mod tests {
 
     #[test]
     fn a_label_is_short() {
+        // In the system's separator, as the label is.
+        let native = |label: &str| label.replace('/', std::path::MAIN_SEPARATOR_STR);
         let install = Install {
             root: PathBuf::from("/mnt/windows/Program Files (x86)/World of Warcraft"),
             flavor: Flavor::Forever,
         };
         assert_eq!(
             install.label(),
-            "Forever · /mnt/windows/…/World of Warcraft"
+            native("Forever · /mnt/windows/…/World of Warcraft")
         );
         let home = std::env::home_dir().unwrap();
         let install = Install {
@@ -281,13 +283,16 @@ mod tests {
         };
         assert_eq!(
             install.label(),
-            "Forever · ~/Games/battlenet/…/World of Warcraft"
+            native("Forever · ~/Games/battlenet/…/World of Warcraft")
         );
         let install = Install {
             root: PathBuf::from("/games/World of Warcraft"),
             flavor: Flavor::ClassicEra,
         };
-        assert_eq!(install.label(), "Classic Era · /games/World of Warcraft");
+        assert_eq!(
+            install.label(),
+            native("Classic Era · /games/World of Warcraft")
+        );
     }
 
     #[test]
