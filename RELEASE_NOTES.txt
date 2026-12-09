@@ -1,8 +1,5 @@
-The first release of 618wow, a native World of Warcraft addon manager.
+Share your addons as a zip, your own changes included.
 
-- Finds your WoW installs and lists the addons of each flavor, the folders of one download grouped as one addon
-- Checks for updates on CurseForge, Wago, WoWInterface, Tukui and GitHub, and updates one addon or all of them, on the stable, beta or alpha channel
-- Installs an addon from a pasted link or a site's Install button, with the libraries it needs
-- Installs addons from zip files dropped on the window: choose which ones in the panel that opens
-- Exports and imports addon lists, and backs up and restores your addon settings (WTF)
-- 25 themes, switched live from Settings
+- Export › Save addons as zip… (or Zip in Choose addons…) saves your addons' folders as they are on disk, with where each one updates from, the build it is, its channel and whether its updates are ignored
+- Drop that zip on another 618wow's window and the addons install as they are, kept the same way: an addon you changed and set to Ignore updates stays your version there too
+- Opened by hand, the zip is a plain set of addon folders to put in Interface/AddOns

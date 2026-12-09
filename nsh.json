@@ -1,8 +1,8 @@
 {
   "name": "618wow",
   "id": "com.wow618.app",
-  "version": "1.0.0",
-  "build": 1,
+  "version": "1.1.0",
+  "build": 2,
   "rust": ".",
   "root": "App",
   "appearance": "dark",
