@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     backup::{self, Backup},
     installer, ops,
+    pack::{self, Pack},
     source::{self, Channel, Check, Keys, Latest, SourceKind},
     storage,
     theme::ActiveTheme,
@@ -208,13 +209,15 @@ impl Batch {
 }
 
 /// A file dropped on the window to install: what it holds.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Dropped {
     pub path: PathBuf,
     /// Its file name.
     pub name: String,
     /// The addons' folders it would install, or why it installs none.
     pub holds: Result<Vec<String>, String>,
+    /// What it keeps about its addons, where it is a pack.
+    pub pack: Option<Pack>,
 }
 
 impl Dropped {
@@ -224,12 +227,22 @@ impl Dropped {
             || path.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
         );
-        let holds = if path.is_dir() {
+        let read = if path.is_dir() {
             Err("A folder, not a zip archive.".to_owned())
         } else {
             installer::addons_in(&path)
+                .and_then(|folders| pack::read(&path, &folders).map(|pack| (folders, pack)))
         };
-        Self { path, name, holds }
+        let (holds, pack) = match read {
+            Ok((folders, pack)) => (Ok(folders), pack),
+            Err(why) => (Err(why), None),
+        };
+        Self {
+            path,
+            name,
+            holds,
+            pack,
+        }
     }
 }
 
@@ -251,6 +264,14 @@ fn asked_for() -> Option<PathBuf> {
 const NO_INSTALL_FOR_LINK: &str = "Open your World of Warcraft folder to install the addon.";
 /// What files dropped while no install is shown say.
 const NO_INSTALL_FOR_FILES: &str = "Open your World of Warcraft folder to install the addons.";
+
+/// The name an export of `install` is offered under, its file `extension`.
+fn exported(install: &Install, extension: &str) -> String {
+    format!(
+        "618wow-{}-addons.{extension}",
+        install.flavor.dir().replace('_', "")
+    )
+}
 
 /// `count` and its noun, which takes an `s` past one.
 fn counted(count: usize, noun: &str) -> String {
@@ -1641,10 +1662,7 @@ impl Store {
             return;
         };
         let said = Self::listed_said(only.is_some(), "saved", count);
-        let name = format!(
-            "618wow-{}-addons.json",
-            install.flavor.dir().replace('_', "")
-        );
+        let name = exported(&install, "json");
         let dialog = SaveDialog::new().file_name(name);
         self.owner.run(|| {
             spawn(async move {
@@ -1661,6 +1679,55 @@ impl Store {
                             }
                         },
                     ),
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.say(
+                            Voice::Failed,
+                            format!("The save dialog did not open: {error}."),
+                        );
+                    }
+                }
+            });
+        });
+    }
+
+    /// Saves the addons where the user chooses, every one or the ones of
+    /// `only`, as a pack: their folders in one zip archive, with what the
+    /// app keeps about each.
+    pub(crate) fn save_zip(self, only: Option<&BTreeSet<String>>) {
+        let Some(install) = self.install.get_untracked() else {
+            return;
+        };
+        let tracked = self.tracked.get_untracked();
+        let packed: Pack = self.addons.with_untracked(|addons| {
+            addons
+                .iter()
+                .filter(|addon| only.is_none_or(|only| only.contains(&addon.id)))
+                .map(|addon| {
+                    let kept = tracked.get(&addon.id).cloned().unwrap_or_default();
+                    let kept = Tracked {
+                        folders: addon.folders.clone(),
+                        ..kept
+                    };
+                    (addon.id.clone(), kept)
+                })
+                .collect()
+        });
+        let addons = counted(packed.len(), "addon");
+        let dialog = SaveDialog::new().file_name(exported(&install, "zip"));
+        self.owner.run(|| {
+            spawn(async move {
+                match pick_save_path(dialog).await {
+                    Ok(Some(path)) => {
+                        self.say(Voice::Waiting, format!("Zipping {addons}…"));
+                        self.job(
+                            move || pack::write(&install.addons_dir(), &packed, &path),
+                            move |written| match written {
+                                Ok(()) => self.say(Voice::Passed, format!("{addons} zipped.")),
+                                Err(why) => self.say(Voice::Failed, why),
+                            },
+                        );
+                    }
                     Ok(None) => {}
                     Err(error) => {
                         self.say(
@@ -1839,7 +1906,8 @@ impl Store {
             move || {
                 zips.into_iter()
                     .map(|zip| {
-                        let installed = ops::install_file(&install, &zip.path, &tracked, "zip");
+                        let installed =
+                            ops::install_file(&install, &zip.path, &tracked, "zip", zip.pack);
                         (zip.name, installed)
                     })
                     .collect::<Vec<_>>()
@@ -1849,7 +1917,7 @@ impl Store {
                 let mut run = Batch::default();
                 for (name, installed) in results {
                     match installed {
-                        Ok(one) => added.push(one),
+                        Ok(some) => added.extend(some),
                         Err(why) => run.failed.push(format!("{name}: {why}")),
                     }
                 }

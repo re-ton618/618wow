@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, path::Path};
 
 use crate::{
     installer,
+    pack::Pack,
     source::{self, Channel, Keys, Latest},
     wow::{self, Addon, Install, Sources, Tracked},
 };
@@ -79,22 +80,27 @@ pub(crate) fn install_found(
 
 /// Installs the addons of the zip archive `zip`, a file of the user's,
 /// over the folders of the same names; unpacked in the stage folder
-/// `stage`, as [`install_found`]'s. Its id (main folder), and what to keep
-/// about it: no site's build.
+/// `stage`, as [`install_found`]'s. What to keep about each, by its id
+/// (main folder): what the pack `pack` keeps where the zip is one; else
+/// the zip is one addon, of no site's build.
 pub(crate) fn install_file(
     install: &Install,
     zip: &Path,
     tracked: &BTreeMap<String, Tracked>,
     stage: &str,
-) -> Result<(String, Tracked), String> {
+    pack: Option<Pack>,
+) -> Result<Vec<(String, Tracked)>, String> {
     let installed = installer::install_file(&install.addons_dir(), stage, zip)?;
+    if let Some(pack) = pack {
+        return Ok(pack.into_iter().collect());
+    }
     let (id, folders, held) = settle(install, installed, tracked)?;
     let tracked = Tracked {
         folders,
         installed: None,
         ..held
     };
-    Ok((id, tracked))
+    Ok(vec![(id, tracked)])
 }
 
 /// The main folder of `installed`, the folders one download just put in

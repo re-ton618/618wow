@@ -486,3 +486,45 @@ fn files_dropped_with_no_install_open_say_to_open_one() {
     app.wait_for("Open your World of Warcraft folder to install the addons.")
         .unwrap();
 }
+
+#[test]
+fn checked_addons_saved_as_a_zip_install_elsewhere_as_they_were_kept() {
+    let (dir, root) = install();
+    let edited = root.join("_forever_/Interface/AddOns/Plain/edit.lua");
+    fs::write(&edited, "-- mine").unwrap();
+    let file = dir.path().join("pack.zip");
+    let mut app = start(&[&root]);
+    app.wait_for("label:Plain Addon").unwrap();
+    app.right_click("label:Plain Addon").unwrap();
+    app.press("Ignore updates").unwrap();
+    app.wait_for("label:Plain Addon >> text:Ignored").unwrap();
+    app.on_pick_save_path(Some(file.clone())).unwrap();
+    app.press("id:export-menu").unwrap();
+    app.press("Choose addons…").unwrap();
+    app.wait_for("id:export-Plain").unwrap();
+    assert!(!app.screen().enabled("id:export-zip").unwrap());
+    app.press("id:export-Plain").unwrap();
+    app.press("id:export-RatingBuster").unwrap();
+    app.press("id:export-zip").unwrap();
+    app.wait_for("id:said >> text:2 addons zipped.").unwrap();
+    drop(app);
+
+    // Another install, with nothing kept about its addons.
+    let (_other, there) = install();
+    let mut app = start(&[&there]);
+    app.wait_for("label:Plain Addon").unwrap();
+    assert!(!on_screen(&app, "label:Plain Addon >> text:Ignored"));
+    let url = nsh_core::platform::clipboard::file_url(&file.display().to_string());
+    app.drop_files("id:everything-bar", vec![url]).unwrap();
+    app.wait_for("id:dropped-install").unwrap();
+    app.press("id:dropped-install").unwrap();
+    app.wait_for("id:said >> text:Installed 2 addons.").unwrap();
+    app.wait_for("label:Plain Addon >> text:Ignored").unwrap();
+    assert!(!on_screen(&app, "label:RatingBuster >> text:Ignored"));
+    let addons = there.join("_forever_/Interface/AddOns");
+    assert_eq!(
+        fs::read_to_string(addons.join("Plain/edit.lua")).unwrap(),
+        "-- mine"
+    );
+    assert!(addons.join("StatLogic/StatLogic.toc").exists());
+}

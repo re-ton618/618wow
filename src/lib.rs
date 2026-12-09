@@ -14,6 +14,7 @@ mod backup;
 mod cli;
 mod installer;
 mod ops;
+mod pack;
 mod shell;
 mod source;
 mod storage;

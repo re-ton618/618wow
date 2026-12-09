@@ -102,19 +102,22 @@ pub(crate) fn read_list(text: &str) -> Result<Vec<Listed>, String> {
     Ok(read
         .addons
         .into_iter()
-        .map(|entry| {
-            let mut sources = entry.sources;
-            sources.github = sources.github.filter(|repo| is_repo(repo));
-            sources.wago = sources
-                .wago
-                .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()));
-            Listed {
-                name: entry.name,
-                folder: entry.folder,
-                sources,
-            }
+        .map(|entry| Listed {
+            name: entry.name,
+            folder: entry.folder,
+            sources: safe_sources(entry.sources),
         })
         .collect())
+}
+
+/// `sources`, of a file that is anyone's, without an id that could reach
+/// past its site's page.
+pub(crate) fn safe_sources(mut sources: Sources) -> Sources {
+    sources.github = sources.github.filter(|repo| is_repo(repo));
+    sources.wago = sources
+        .wago
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()));
+    sources
 }
 
 /// Whether `repo` is a GitHub `owner/repo`, and nothing more.

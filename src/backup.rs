@@ -121,7 +121,7 @@ fn write_zip(wtf: &Path, to: &Path) -> Result<(), String> {
 
 /// Adds what the folder `dir` holds to `writer` under `prefix`, by name;
 /// links are left out.
-fn add_folder(
+pub(crate) fn add_folder(
     writer: &mut ZipWriter<BufWriter<File>>,
     dir: &Path,
     prefix: &str,

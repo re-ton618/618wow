@@ -1,6 +1,7 @@
 //! The Export addons panel, which Export's menu opens: the install's
 //! addons, a check each, and the cells that copy or save the list of the
-//! ones checked. A filter narrows the rows; what it hides stays checked.
+//! ones checked, or save them as a zip. A filter narrows the rows; what it
+//! hides stays checked.
 
 use std::collections::BTreeSet;
 
@@ -138,6 +139,17 @@ pub(super) fn panel(
                 .test_id("export-save")
                 .disabled(move || count() == 0)
                 .on_press(move || store.save_list(Some(&picked.get_untracked()))),
+        )
+        .child(
+            ui::button(move || format!("Zip {}…", count()), Tone::Accent)
+                .flex_1()
+                .justify_center()
+                .border_l_1()
+                .border_color(theme::BORDER)
+                .label("Save the checked addons as a zip")
+                .test_id("export-zip")
+                .disabled(move || count() == 0)
+                .on_press(move || store.save_zip(Some(&picked.get_untracked()))),
         );
     let body = view()
         .test_id("export")

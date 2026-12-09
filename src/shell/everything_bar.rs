@@ -343,8 +343,9 @@ fn install_cell(store: Store) -> impl IntoElement {
 }
 
 /// Export and its menu: the addon list onto the clipboard, or into a file;
-/// the list of the addons the user checks (`choose` opens their panel);
-/// and the settings backups (`open_backups` opens their panel).
+/// the addons themselves as a zip (a pack); the list or pack of the addons
+/// the user checks (`choose` opens their panel); and the settings backups
+/// (`open_backups` opens their panel).
 fn export_cell(
     store: Store,
     choose: impl Fn() + 'static,
@@ -365,6 +366,9 @@ fn export_cell(
         }))
         .child(ui::menu_row("Save addon list…", move || {
             store.save_list(None)
+        }))
+        .child(ui::menu_row("Save addons as zip…", move || {
+            store.save_zip(None)
         }))
         .child(ui::menu_row("Choose addons…", choose))
         .child(ui::group_start(ui::menu_row(

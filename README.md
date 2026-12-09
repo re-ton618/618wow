@@ -30,7 +30,8 @@
 - Installs addons from zip archives dropped on the window: a panel lists
   each file and the addon folders it holds, every zip checked; uncheck
   the ones to leave out, then *Install*. Folders of the same names are
-  replaced.
+  replaced. A zip 618wow saved (below) also brings what it kept about each
+  addon.
 - Shows the changelog of an addon's newest build in its details, and tags
   an addon whose TOC files name no interface of the install's game version
   (`NO TOC`).
@@ -45,6 +46,11 @@
   the ones you check (Export › *Choose addons…*), or one (its menu, *Copy
   as list*). Imports one into another install (Add › *Import a list…* or
   *Paste a list*): the addons it lacks are installed, each its newest build.
+- Saves the addons themselves as a zip (Export › *Save addons as zip…*, or
+  *Zip* in *Choose addons…*): every folder of each, as it is on disk (your
+  own changes too), with where it updates from, the build it is, its
+  channel and whether its updates are ignored. Dropped on another
+  install's window, it installs them as they are, kept the same way.
 - 25 themes, switched live from Settings.
 - Updates itself: a newer 618wow is offered when it starts, and from
   Settings › *Check for updates*.
@@ -108,7 +114,7 @@ cargo test     # the TOC reader, grouping, fingerprints, sites, installer, backu
 | `src/wow/` | The game on disk: installs, flavors, TOC files, grouping. No UI. |
 | `src/source/` | The update sites, and links to their pages. No UI. |
 | `src/installer.rs` | Unpacking a download into AddOns, and removing. No UI. |
-| `src/ops.rs`, `src/backup.rs` | Updating, installing from a link, settings backups: shared by the window and the command line. No UI. |
+| `src/ops.rs`, `src/backup.rs`, `src/pack.rs` | Updating, installing from a link, settings backups, addon packs (zips with what is kept about each addon): shared by the window and the command line. No UI. |
 | `src/store.rs` | The app's state and every action, run off the UI thread. |
 | `src/cli.rs` | The command line. |
 | `src/shell/`, `src/ui/` | The window and its shared controls. |
