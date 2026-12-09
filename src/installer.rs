@@ -44,6 +44,29 @@ pub(crate) fn install(
     replaces: &[String],
     url: &str,
 ) -> Result<Vec<String>, String> {
+    staged(addons_dir, id, |stage| {
+        let zip = stage.join("download.zip");
+        source::download(url, &zip)?;
+        install_zip(addons_dir, stage, replaces, &zip)
+    })
+}
+
+/// Installs the addons the zip archive `zip` (a file of the user's) holds
+/// in `addons_dir`, over the folders of the same names, by way of the
+/// stage folder of `id`. Says the folders installed, by name.
+pub(crate) fn install_file(addons_dir: &Path, id: &str, zip: &Path) -> Result<Vec<String>, String> {
+    staged(addons_dir, id, |stage| {
+        install_zip(addons_dir, stage, &[], zip)
+    })
+}
+
+/// Runs `work` in the stage folder of `id`, made empty for it, then takes
+/// the folder away.
+fn staged(
+    addons_dir: &Path,
+    id: &str,
+    work: impl FnOnce(&Path) -> Result<Vec<String>, String>,
+) -> Result<Vec<String>, String> {
     if !plain(id) {
         return Err(format!("“{id}” is no addon folder."));
     }
@@ -52,9 +75,7 @@ pub(crate) fn install(
         fs::remove_dir_all(&stage).map_err(|error| said("clear the last try", &error))?;
     }
     fs::create_dir_all(&stage).map_err(|error| said("make the stage folder", &error))?;
-    let zip = stage.join("download.zip");
-    let installed =
-        source::download(url, &zip).and_then(|()| install_zip(addons_dir, &stage, replaces, &zip));
+    let installed = work(&stage);
     if let Err(error) = fs::remove_dir_all(&stage) {
         log::warn!("618wow: unable to remove {}: {error}", stage.display());
     }
@@ -89,17 +110,19 @@ fn is_toc(name: &str) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("toc"))
 }
 
-/// Installs the archive `zip` in `addons_dir`, by way of `stage`, in place
-/// of the folders `replaces`. Says the folders installed, by name.
-pub(crate) fn install_zip(
-    addons_dir: &Path,
-    stage: &Path,
-    replaces: &[String],
-    zip: &Path,
-) -> Result<Vec<String>, String> {
-    let file = File::open(zip).map_err(|error| said("open the download", &error))?;
+/// An open zip archive: what of it is unpacked (the folder around the
+/// addons' folders taken off), and the addons' folders among it.
+struct Contents {
+    archive: ZipArchive<BufReader<File>>,
+    entries: Vec<Entry>,
+    new: BTreeSet<String>,
+}
+
+/// Opens the zip archive `zip` and finds the addons in it.
+fn read_zip(zip: &Path) -> Result<Contents, String> {
+    let file = File::open(zip).map_err(|error| said("open the archive", &error))?;
     let mut archive = ZipArchive::new(BufReader::new(file))
-        .map_err(|error| format!("The download is no zip archive: {error}."))?;
+        .map_err(|error| format!("Not a zip archive: {error}."))?;
 
     let mut entries = Vec::new();
     for index in 0..archive.len() {
@@ -152,6 +175,31 @@ pub(crate) fn install_zip(
     if new.is_empty() {
         return Err("The archive holds no addon.".to_owned());
     }
+    Ok(Contents {
+        archive,
+        entries,
+        new,
+    })
+}
+
+/// The addons' folders the zip archive `zip` would install, by name.
+pub(crate) fn addons_in(zip: &Path) -> Result<Vec<String>, String> {
+    read_zip(zip).map(|contents| contents.new.into_iter().collect())
+}
+
+/// Installs the archive `zip` in `addons_dir`, by way of `stage`, in place
+/// of the folders `replaces`. Says the folders installed, by name.
+pub(crate) fn install_zip(
+    addons_dir: &Path,
+    stage: &Path,
+    replaces: &[String],
+    zip: &Path,
+) -> Result<Vec<String>, String> {
+    let Contents {
+        mut archive,
+        entries,
+        new,
+    } = read_zip(zip)?;
 
     let unpacked = stage.join("new");
     for entry in &entries {
@@ -162,17 +210,17 @@ pub(crate) fn install_zip(
         }
         let to = unpacked.join(&entry.path);
         if entry.is_dir {
-            fs::create_dir_all(&to).map_err(|error| said("unpack the download", &error))?;
+            fs::create_dir_all(&to).map_err(|error| said("unpack the archive", &error))?;
             continue;
         }
         if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).map_err(|error| said("unpack the download", &error))?;
+            fs::create_dir_all(parent).map_err(|error| said("unpack the archive", &error))?;
         }
         let mut file = archive
             .by_index(entry.index)
             .map_err(|error| format!("The archive is damaged: {error}."))?;
-        let mut out = File::create(&to).map_err(|error| said("unpack the download", &error))?;
-        io::copy(&mut file, &mut out).map_err(|error| said("unpack the download", &error))?;
+        let mut out = File::create(&to).map_err(|error| said("unpack the archive", &error))?;
+        io::copy(&mut file, &mut out).map_err(|error| said("unpack the archive", &error))?;
     }
 
     let old = stage.join("old");
@@ -389,6 +437,38 @@ mod tests {
         assert_eq!(failed, Err("The archive holds no addon.".to_owned()));
         assert_eq!(read(addons.join("Thing/Thing.toc")), "old");
         assert!(!addons.join("Thing/readme.txt").exists());
+    }
+
+    #[test]
+    fn a_zip_of_the_user_s_is_read_then_installed_over_its_folders() {
+        let (dir, addons, _stage) = addons(&["Thing", "Other"]);
+        let archive = dir.path().join("Thing-2.0.zip");
+        zip(
+            &archive,
+            &[
+                ("Thing-2.0/Thing/Thing.toc", "new"),
+                ("Thing-2.0/Thing_Config/Thing_Config.toc", "new"),
+            ],
+        );
+        assert_eq!(addons_in(&archive).unwrap(), ["Thing", "Thing_Config"]);
+        let installed = install_file(&addons, "zip", &archive).unwrap();
+        assert_eq!(installed, ["Thing", "Thing_Config"]);
+        assert_eq!(read(addons.join("Thing/Thing.toc")), "new");
+        assert_eq!(read(addons.join("Other/Other.toc")), "old");
+        assert!(archive.exists());
+        assert!(!addons.join(".618wow-stage-zip").exists());
+    }
+
+    #[test]
+    fn a_file_that_is_no_zip_holds_no_addon() {
+        let (dir, _addons, _stage) = addons(&[]);
+        let file = dir.path().join("notes.zip");
+        fs::write(&file, "not a zip").unwrap();
+        assert!(
+            addons_in(&file)
+                .unwrap_err()
+                .starts_with("Not a zip archive: ")
+        );
     }
 
     #[test]

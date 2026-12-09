@@ -16,7 +16,7 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::{backups, export, install, settings};
+use super::{backups, dropped, export, install, settings};
 use crate::{
     store::Store,
     theme::{self, Role},
@@ -54,6 +54,8 @@ enum Panel {
     Add,
     Backups,
     Export,
+    /// The files dropped on the window ([`Store::dropped`]).
+    Dropped,
 }
 
 /// The bar. `search` is its field, which the keyboard focuses.
@@ -87,14 +89,19 @@ pub(super) fn bar(store: Store, search: ElementRef) -> impl IntoElement {
             .child(text("618WOW"))
     });
 
+    // Files dropped on the window open their panel in place of the one
+    // open; another panel opening sets them aside.
+    effect(move || {
+        if store.dropped.with(Option::is_some) {
+            open.set(Some(Panel::Dropped));
+        }
+    });
+    let show = move |panel: Option<Panel>| {
+        store.dropped.set(None);
+        open.set(panel);
+    };
     let toggle = move |panel: Panel| {
-        open.update(|open| {
-            *open = if *open == Some(panel) {
-                None
-            } else {
-                Some(panel)
-            };
-        });
+        show((open.get_untracked() != Some(panel)).then_some(panel));
     };
     let add = label_cell(|| "Add".to_owned(), move || open.get() == Some(Panel::Add))
         .label("Install an addon from a link, or the addons of a list")
@@ -110,8 +117,8 @@ pub(super) fn bar(store: Store, search: ElementRef) -> impl IntoElement {
         .style_when(move || !has_install.get(), |style| style.hidden())
         .child(export_cell(
             store,
-            move || open.set(Some(Panel::Export)),
-            move || open.set(Some(Panel::Backups)),
+            move || show(Some(Panel::Export)),
+            move || show(Some(Panel::Backups)),
         ))
         .child(add);
 
@@ -204,6 +211,13 @@ pub(super) fn bar(store: Store, search: ElementRef) -> impl IntoElement {
                 Panel::Add => Some(install::panel(store, &bar_ref, close)),
                 Panel::Backups => Some(backups::panel(store, &bar_ref, close)),
                 Panel::Export => Some(export::panel(store, &bar_ref, close)),
+                // Drawn again for each drop; gone once they are installed.
+                Panel::Dropped => store.dropped.get().map(|files| {
+                    dropped::panel(store, files, &bar_ref, move || {
+                        store.dropped.set(None);
+                        open.set(None);
+                    })
+                }),
             }
         }))
 }

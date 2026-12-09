@@ -409,3 +409,80 @@ fn a_row_s_menu_copies_that_addon_alone_as_a_list() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].folder, "Plain");
 }
+
+/// A zip archive `name` in `dir` holding `files` (`(name, text)`), and its
+/// `file:` URL, as a file manager hands it over.
+fn zip_file(dir: &Path, name: &str, files: &[(&str, &str)]) -> String {
+    use std::io::Write;
+    let path = dir.join(name);
+    let mut writer = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    for (name, text) in files {
+        writer
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(text.as_bytes()).unwrap();
+    }
+    writer.finish().unwrap();
+    format!("file://{}", path.display())
+}
+
+#[test]
+fn dropped_zips_are_offered_all_checked_and_the_checked_ones_installed() {
+    let (dir, root) = install();
+    let addons = root.join("_forever_/Interface/AddOns");
+    let questie = zip_file(
+        dir.path(),
+        "Questie-11.0.zip",
+        &[(
+            "Questie/Questie.toc",
+            "## Title: Questie\n## Version: 11.0\n",
+        )],
+    );
+    let details = zip_file(
+        dir.path(),
+        "Details.zip",
+        &[("Details/Details.toc", "## Title: Details\n")],
+    );
+    let plain = zip_file(
+        dir.path(),
+        "Plain-2.0.zip",
+        &[(
+            "Plain-2.0/Plain/Plain.toc",
+            "## Title: Plain Addon\n## Version: 2.0\n",
+        )],
+    );
+    let notes = dir.path().join("notes.txt");
+    fs::write(&notes, "not a zip").unwrap();
+    let notes = format!("file://{}", notes.display());
+
+    let mut app = start(&[&root]);
+    app.wait_for("label:RatingBuster").unwrap();
+    app.drop_files("id:everything-bar", vec![questie, details, plain, notes])
+        .unwrap();
+    app.wait_for("id:dropped >> text:3 of 3 checked").unwrap();
+    app.wait_for("id:dropped >> text:/^Not a zip archive: /")
+        .unwrap();
+    app.press("label:Details.zip").unwrap();
+    app.wait_for("id:dropped >> text:2 of 3 checked").unwrap();
+    app.press("id:dropped-install").unwrap();
+    app.wait_for("id:said >> text:Installed 2 addons.").unwrap();
+    app.wait_for("label:Questie").unwrap();
+    assert!(!on_screen(&app, "id:dropped"));
+    assert!(!addons.join("Details").exists());
+    assert!(
+        fs::read_to_string(addons.join("Plain/Plain.toc"))
+            .unwrap()
+            .contains("2.0")
+    );
+}
+
+#[test]
+fn files_dropped_with_no_install_open_say_to_open_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = zip_file(dir.path(), "Thing.zip", &[("Thing/Thing.toc", "")]);
+    let mut app = start(&[]);
+    app.wait_for("id:welcome").unwrap();
+    app.drop_files("id:everything-bar", vec![zip]).unwrap();
+    app.wait_for("Open your World of Warcraft folder to install the addons.")
+        .unwrap();
+}

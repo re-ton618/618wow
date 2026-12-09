@@ -27,6 +27,10 @@
   Wago's addon pages (the app handles `curseforge://` and `wago-app://`
   links). Libraries an addon needs on CurseForge are installed with it; the
   details of an installed addon missing some offer to install them.
+- Installs addons from zip archives dropped on the window: a panel lists
+  each file and the addon folders it holds, every zip checked; uncheck
+  the ones to leave out, then *Install*. Folders of the same names are
+  replaced.
 - Shows the changelog of an addon's newest build in its details, and tags
   an addon whose TOC files name no interface of the install's game version
   (`NO TOC`).

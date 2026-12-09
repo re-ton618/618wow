@@ -2,7 +2,7 @@
 //! Blocking, plain Rust that knows nothing of NSH, and keeps nothing: the
 //! caller saves what these answer.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use crate::{
     installer,
@@ -62,15 +62,8 @@ pub(crate) fn install_found(
     stage: &str,
 ) -> Result<Added, String> {
     let url = latest.download_url.as_deref().ok_or(KEPT_OFF)?;
-    let addons_dir = install.addons_dir();
-    let installed = installer::install(&addons_dir, stage, &[], url)?;
-    let folders = wow::scan(&addons_dir, install.flavor)
-        .map_err(|error| format!("Unable to read the addons: {error}."))?;
-    let id = wow::main_of(&folders, &installed).unwrap_or_else(|| installed[0].clone());
-    let folders = std::iter::once(id.clone())
-        .chain(installed.into_iter().filter(|name| *name != id))
-        .collect();
-    let held = tracked.get(&id).cloned().unwrap_or_default();
+    let installed = installer::install(&install.addons_dir(), stage, &[], url)?;
+    let (id, folders, held) = settle(install, installed, tracked)?;
     let tracked = Tracked {
         folders,
         installed: Some(latest.installed()),
@@ -82,6 +75,43 @@ pub(crate) fn install_found(
         tracked,
         latest,
     })
+}
+
+/// Installs the addons of the zip archive `zip`, a file of the user's,
+/// over the folders of the same names; unpacked in the stage folder
+/// `stage`, as [`install_found`]'s. Its id (main folder), and what to keep
+/// about it: no site's build.
+pub(crate) fn install_file(
+    install: &Install,
+    zip: &Path,
+    tracked: &BTreeMap<String, Tracked>,
+    stage: &str,
+) -> Result<(String, Tracked), String> {
+    let installed = installer::install_file(&install.addons_dir(), stage, zip)?;
+    let (id, folders, held) = settle(install, installed, tracked)?;
+    let tracked = Tracked {
+        folders,
+        installed: None,
+        ..held
+    };
+    Ok((id, tracked))
+}
+
+/// The main folder of `installed`, the folders one download just put in
+/// `install`; them, the main one first; and what was kept about it.
+fn settle(
+    install: &Install,
+    installed: Vec<String>,
+    tracked: &BTreeMap<String, Tracked>,
+) -> Result<(String, Vec<String>, Tracked), String> {
+    let folders = wow::scan(&install.addons_dir(), install.flavor)
+        .map_err(|error| format!("Unable to read the addons: {error}."))?;
+    let id = wow::main_of(&folders, &installed).unwrap_or_else(|| installed[0].clone());
+    let folders = std::iter::once(id.clone())
+        .chain(installed.into_iter().filter(|name| *name != id))
+        .collect();
+    let held = tracked.get(&id).cloned().unwrap_or_default();
+    Ok((id, folders, held))
 }
 
 /// Installs the addon `sources` names, its newest build on `channel`: from

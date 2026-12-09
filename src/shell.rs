@@ -18,6 +18,7 @@
 mod addons;
 mod backups;
 mod detail;
+mod dropped;
 mod everything_bar;
 mod export;
 mod install;
@@ -73,6 +74,8 @@ pub(crate) fn shell() -> impl IntoElement {
     let main = current_window();
     on_reopen(move || main.focus());
     let search = element_ref();
+    // While files are dragged over the window: it is framed in the accent.
+    let dragging = signal(false);
 
     on_key("f5", move |_| store.refresh());
     on_key("mod+1", move |_| store.show(Tab::Installed));
@@ -106,6 +109,18 @@ pub(crate) fn shell() -> impl IntoElement {
         .text_color(theme::TEXT)
         .font_family("IBM Plex Mono")
         .text_size(TEXT_SIZE)
+        .style_when(dragging, |style| {
+            style
+                .outline(ui::EDGE)
+                .outline_color(theme::ACCENT)
+                .outline_offset(-ui::EDGE)
+        })
+        .on_file_drag_enter(move || dragging.set(true))
+        .on_file_drag_leave(move || dragging.set(false))
+        .on_file_drop(move |event: &FileDropEvent| {
+            dragging.set(false);
+            store.drop_files(&event.uris);
+        })
         .child(everything_bar::bar(store, search))
         .child(body)
         .children(window_frame::resize_edges())

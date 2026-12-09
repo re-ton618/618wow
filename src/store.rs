@@ -206,6 +206,32 @@ impl Batch {
     }
 }
 
+/// A file dropped on the window to install: what it holds.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Dropped {
+    pub path: PathBuf,
+    /// Its file name.
+    pub name: String,
+    /// The addons' folders it would install, or why it installs none.
+    pub holds: Result<Vec<String>, String>,
+}
+
+impl Dropped {
+    /// Reads what `path` holds. Blocking.
+    fn read(path: PathBuf) -> Self {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let holds = if path.is_dir() {
+            Err("A folder, not a zip archive.".to_owned())
+        } else {
+            installer::addons_in(&path)
+        };
+        Self { path, name, holds }
+    }
+}
+
 /// The folder named on the command line (`618wow <folder>`), whose install
 /// opens instead of the one open last. Never saved.
 fn asked_for() -> Option<PathBuf> {
@@ -222,6 +248,8 @@ fn asked_for() -> Option<PathBuf> {
 
 /// What a site's Install link says while no install is shown.
 const NO_INSTALL_FOR_LINK: &str = "Open your World of Warcraft folder to install the addon.";
+/// What files dropped while no install is shown say.
+const NO_INSTALL_FOR_FILES: &str = "Open your World of Warcraft folder to install the addons.";
 
 /// `count` and its noun, which takes an `s` past one.
 fn counted(count: usize, noun: &str) -> String {
@@ -278,6 +306,10 @@ pub(crate) struct Store {
     /// The run of installs by id (an imported list, missing libraries),
     /// while one runs.
     pub batch: Signal<Option<Batch>>,
+    /// The files last dropped on the window, while their Import panel is
+    /// open; whether the ones chosen are being installed.
+    pub dropped: Signal<Option<Arc<Vec<Dropped>>>>,
+    pub unzipping: Signal<bool>,
     /// The settings backups of the install shown, the newest first; what
     /// is being done with them; the one whose restoring waits for its
     /// confirmation, by name.
@@ -342,6 +374,8 @@ impl Store {
             installing: signal(false),
             install_failed: signal(None),
             batch: signal(None),
+            dropped: signal(None),
+            unzipping: signal(false),
             backups: signal(Arc::default()),
             backup_busy: signal(None),
             restoring: signal(None),
@@ -1751,6 +1785,117 @@ impl Store {
         if taken == 0 {
             self.finish_batch();
         }
+    }
+
+    // ----- dropped files -----------------------------------------------
+
+    /// Reads what the files dropped on the window hold (`uris`, their
+    /// `file:` URLs), and opens their Import panel.
+    pub(crate) fn drop_files(self, uris: &[String]) {
+        if self.install.with_untracked(Option::is_none) {
+            self.entry_failed.set(Some(NO_INSTALL_FOR_FILES.to_owned()));
+            return;
+        }
+        if self.unzipping.get_untracked() {
+            self.say(
+                Voice::Waiting,
+                "The dropped addons are still being installed.",
+            );
+            return;
+        }
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for path in uris
+            .iter()
+            .filter_map(|uri| nsh_core::access::file_url_path(uri))
+        {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        if paths.is_empty() {
+            return;
+        }
+        self.job(
+            move || paths.into_iter().map(Dropped::read).collect::<Vec<_>>(),
+            move |dropped| self.dropped.set(Some(Arc::new(dropped))),
+        );
+    }
+
+    /// Installs the dropped zip archives `zips` in the install shown, one
+    /// after another (a later one over an earlier one's folders), then
+    /// closes their Import panel and says how it went.
+    pub(crate) fn install_dropped(self, zips: Vec<Dropped>) {
+        if zips.is_empty() || self.unzipping.get_untracked() {
+            return;
+        }
+        let Some(install) = self.install.get_untracked() else {
+            return;
+        };
+        let tracked = self.tracked.get_untracked();
+        let key = install.key();
+        self.unzipping.set(true);
+        self.job(
+            move || {
+                zips.into_iter()
+                    .map(|zip| {
+                        let installed = ops::install_file(&install, &zip.path, &tracked, "zip");
+                        (zip.name, installed)
+                    })
+                    .collect::<Vec<_>>()
+            },
+            move |results| {
+                let mut added = Vec::new();
+                let mut run = Batch::default();
+                for (name, installed) in results {
+                    match installed {
+                        Ok(one) => added.push(one),
+                        Err(why) => run.failed.push(format!("{name}: {why}")),
+                    }
+                }
+                run.installed = added.len();
+                self.keep_dropped(&key, &added);
+                batch(|| {
+                    self.unzipping.set(false);
+                    self.dropped.set(None);
+                });
+                let (voice, said) = run.summary();
+                self.say(voice, said);
+            },
+        );
+    }
+
+    /// Keeps the addons installed from dropped files in the install `key`
+    /// (`added`: id, and what to keep): in storage, and in the signals
+    /// while that install is shown, which then reads its addons again.
+    fn keep_dropped(self, key: &str, added: &[(String, Tracked)]) {
+        if added.is_empty() {
+            return;
+        }
+        storage::update_tracked(key, |held| held.extend(added.iter().cloned()));
+        // CurseForge may know them by their new fingerprints.
+        self.not_found.with(|not_found| {
+            not_found.retain(|(install, id)| {
+                install != key || !added.iter().any(|(added, _)| added == id)
+            });
+        });
+        if self.install_key().as_deref() != Some(key) {
+            return;
+        }
+        batch(|| {
+            self.tracked
+                .update(|held| Arc::make_mut(held).extend(added.iter().cloned()));
+            // What a site said of them was of the folders they replaced.
+            self.checks.update(|checks| {
+                let checks = Rc::make_mut(checks);
+                for (id, _) in added {
+                    checks.remove(id);
+                }
+            });
+            if let [(id, _)] = added {
+                self.selected.set(Some(id.clone()));
+            }
+        });
+        self.scan();
     }
 
     // ----- settings ----------------------------------------------------
