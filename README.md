@@ -51,7 +51,7 @@
   own changes too), with where it updates from, the build it is, its
   channel and whether its updates are ignored. Dropped on another
   install's window, it installs them as they are, kept the same way.
-- 25 themes, switched live from Settings.
+- 26 themes, switched live from Settings.
 - Updates itself: a newer 618wow is offered when it starts, and from
   Settings › *Check for updates*.
 
