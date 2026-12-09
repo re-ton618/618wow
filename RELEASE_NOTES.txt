@@ -1,5 +1,4 @@
-Share your addons as a zip, your own changes included.
+A new look: Dark Modern is the default theme, and 618wow has its own app icon.
 
-- Export › Save addons as zip… (or Zip in Choose addons…) saves your addons' folders as they are on disk, with where each one updates from, the build it is, its channel and whether its updates are ignored
-- Drop that zip on another 618wow's window and the addons install as they are, kept the same way: an addon you changed and set to Ignore updates stays your version there too
-- Opened by hand, the zip is a plain set of addon folders to put in Interface/AddOns
+- Dark Modern, a new theme, is what 618wow opens in unless you have picked another in Settings
+- The 618 logo is now 618wow's app icon
