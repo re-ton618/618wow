@@ -32,6 +32,19 @@ const DEFAULT_SIZE: (f32, f32) = (1280.0, 800.0);
 /// and the name of its data directory.
 pub(crate) const APP_ID: &str = "com.wow618.app";
 
+/// The schemes of the sites' Install buttons' links, which open the app
+/// (`nsh.json`'s `schemes` too).
+pub(crate) const URL_SCHEMES: [&str; 2] = ["curseforge", "wago-app"];
+
+/// Whether `text` is a link of one of [`URL_SCHEMES`].
+pub(crate) fn is_app_link(text: &str) -> bool {
+    text.split_once(':').is_some_and(|(scheme, _)| {
+        URL_SCHEMES
+            .iter()
+            .any(|known| scheme.eq_ignore_ascii_case(known))
+    })
+}
+
 /// Runs the subcommand the command line names, if it names one, and says
 /// its exit code. `None`: open the window.
 #[cfg(not(target_arch = "wasm32"))]

@@ -18,19 +18,28 @@
 - Checks for updates on Tukui, WoWInterface, CurseForge and Wago (each with
   your own API key) and GitHub, then updates one addon or all of them.
   Each addon follows the default release channel (Settings) or its own:
-  stable, beta or alpha. An addon can be set aside from updates (its menu,
-  *Ignore updates*).
+  stable, beta or alpha. An addon on several sites can be updated from the
+  one you choose (its details, *Source*). An addon can be set aside from
+  updates (its menu, *Ignore updates*), or downloaded again over its
+  folders (*Reinstall*).
 - Installs an addon from a pasted CurseForge, WoWInterface, GitHub or Wago
-  link (*Add* in the bar).
+  link (*Add* in the bar), or from the *Install* button on CurseForge's and
+  Wago's addon pages (the app handles `curseforge://` and `wago-app://`
+  links). Libraries an addon needs on CurseForge are installed with it; the
+  details of an installed addon missing some offer to install them.
 - Shows the changelog of an addon's newest build in its details, and tags
   an addon whose TOC files name no interface of the install's game version
   (`NO TOC`).
-- Removes an addon after asking again, in place. Your addon settings in
-  `WTF` are only touched when you restore a backup of them.
+- Sorts the list by a column (press its title; again for the other way).
+- Removes an addon after asking again, in place, and says which other
+  addons need it. Your addon settings in `WTF` are only touched when you
+  restore a backup of them.
 - Backs up the settings (`WTF`) as timestamped zips in
   `<flavor>/618wow-backups`, and restores one after asking again (Export ›
   *Settings backups…*); restoring backs up the current settings first.
-- Exports the addon list as JSON, to the clipboard or a file.
+- Exports the addon list as JSON, to the clipboard or a file, and imports
+  one into another install (Add › *Import a list…* or *Paste a list*): the
+  addons it lacks are installed, each its newest build.
 - 25 themes, switched live from Settings.
 
 ## Run it
@@ -57,7 +66,7 @@ Without a window, against the install the window would open (or the one
 ```sh
 618wow list                       # name, version, source, flags; a line each
 618wow update --all               # or: 618wow update <addon>…
-618wow install <link>             # a CurseForge, WoWInterface, GitHub or Wago page
+618wow install <link>             # a CurseForge, WoWInterface, GitHub or Wago page, or an Install button's link
 618wow backup                     # zips WTF into 618wow-backups
 618wow help
 ```

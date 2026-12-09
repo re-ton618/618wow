@@ -7,7 +7,7 @@ use nsh_core::prelude::*;
 
 use super::{addons::latest_reads, parts};
 use crate::{
-    source::{Channel, Check},
+    source::{Channel, Check, SourceKind},
     store::Store,
     theme::{self, Role},
     ui::{self, Tone, Voice},
@@ -137,6 +137,78 @@ fn channel_row(store: Store, addon: Addon) -> impl IntoElement {
     })
 }
 
+/// What the item of an addon's site picker that follows the default is
+/// picked as.
+const DEFAULT_SOURCE: &str = "default";
+
+/// The site the addon is updated from: a picker while it can be updated
+/// from several, the default (named) or one the user chose.
+fn source_row(store: Store, addon: Addon) -> impl IntoElement {
+    let sites = {
+        let addon = addon.clone();
+        computed(move || store.sites_of(&addon))
+    };
+    dynamic(move || {
+        if sites.with(Vec::len) < 2 {
+            let addon = addon.clone();
+            let source = computed(move || {
+                store
+                    .source_of(&addon)
+                    .map_or_else(|_| "None".to_owned(), |source| source.label().to_owned())
+            });
+            return edged(info(
+                "Source",
+                move || source.get(),
+                || theme::TEXT_MUTED,
+                move || source.get(),
+            ));
+        }
+        let default = {
+            let addon = addon.clone();
+            move || {
+                let default = store.default_source_of(&addon);
+                format!("Default ({})", default.map_or("None", SourceKind::label))
+            }
+        };
+        let items = {
+            let default = default.clone();
+            move || {
+                std::iter::once(SelectItem::new(DEFAULT_SOURCE, default()))
+                    .chain(
+                        sites
+                            .get()
+                            .into_iter()
+                            .map(|kind| SelectItem::new(kind.id(), kind.label())),
+                    )
+                    .collect()
+            }
+        };
+        let (of, of_shown, picked) = (addon.id.clone(), addon.id.clone(), addon.id.clone());
+        let picker = ui::dropdown(
+            items,
+            move || {
+                SharedString::from(
+                    store
+                        .source_choice_of(&of)
+                        .map_or(DEFAULT_SOURCE, SourceKind::id),
+                )
+            },
+            move || {
+                let chosen = store
+                    .source_choice_of(&of_shown)
+                    .filter(|chosen| sites.with(|sites| sites.contains(chosen)));
+                match chosen {
+                    Some(chosen) => chosen.label().to_owned(),
+                    None => default(),
+                }
+            },
+            move |chosen| store.set_addon_source(&picked, SourceKind::of_id(chosen)),
+            "Source",
+        );
+        edged(ui::label_column_row("Source").child(picker))
+    })
+}
+
 /// What the region shows of `addon`.
 fn body(store: Store, addon: Addon) -> View {
     let id = addon.id.clone();
@@ -145,14 +217,6 @@ fn body(store: Store, addon: Addon) -> View {
         computed(move || store.checks.with(|checks| checks.get(&id).cloned()))
     };
     let latest = computed(move || check.with(|check| latest_reads(check.as_ref())));
-    let source = {
-        let addon = addon.clone();
-        computed(move || {
-            store
-                .source_of(&addon)
-                .map_or_else(|_| "None".to_owned(), |source| source.label().to_owned())
-        })
-    };
     let fixed = |says: String| move || says.clone();
     let muted = || theme::TEXT_MUTED;
     let plain = || theme::TEXT;
@@ -203,12 +267,7 @@ fn body(store: Store, addon: Addon) -> View {
             move || latest.with(|(_, role, _)| *role),
             move || latest.with(|(_, _, why)| why.clone()),
         )))
-        .child(edged(info(
-            "Source",
-            move || source.get(),
-            muted,
-            move || source.get(),
-        )))
+        .child(source_row(store, addon.clone()))
         .child(channel_row(store, addon.clone()))
         .child(edged(info(
             "Author",
@@ -320,6 +379,58 @@ fn body(store: Store, addon: Addon) -> View {
             )
         })
     };
+    let reinstall = {
+        let id = id.clone();
+        dynamic(move || {
+            let updating = store.updating.with(|updating| updating.contains(&id));
+            let latest = store.repair_of(&id).filter(|_| !updating)?;
+            let id = id.clone();
+            Some(
+                action_row().child(
+                    ui::button("Reinstall", Tone::Normal)
+                        .flex_1()
+                        .justify_center()
+                        .test_id("reinstall")
+                        .tooltip(ui::hint(move || {
+                            format!(
+                                "Downloads {} again over the addon's folders. Its settings stay.",
+                                latest.version
+                            )
+                        }))
+                        .on_press(move || store.reinstall(&id)),
+                ),
+            )
+        })
+    };
+    let needed = {
+        let id = id.clone();
+        dynamic(move || {
+            if store.batch.with(Option::is_some) {
+                return None;
+            }
+            let missing = check.with(|check| match check {
+                Some(Check::Update(latest) | Check::UpToDate(latest)) => {
+                    store.missing(latest).len()
+                }
+                _ => 0,
+            });
+            let says = match missing {
+                0 => return None,
+                1 => "Install 1 library".to_owned(),
+                count => format!("Install {count} libraries"),
+            };
+            let id = id.clone();
+            Some(
+                action_row().child(
+                    ui::button(says, Tone::Accent)
+                        .flex_1()
+                        .justify_center()
+                        .test_id("install-needed")
+                        .on_press(move || store.install_needed(&id)),
+                ),
+            )
+        })
+    };
     let page = {
         let id = id.clone();
         dynamic(move || {
@@ -359,7 +470,17 @@ fn body(store: Store, addon: Addon) -> View {
                         .on_press(move || store.ask_remove(&id)),
                 );
             }
-            action_row()
+            let needed_by = store.needed_by(&id);
+            let warning = (!needed_by.is_empty()).then(|| {
+                ui::strip(
+                    format!("Needed by {}.", needed_by.join(", ")),
+                    Voice::Waiting,
+                )
+                .test_id("remove-needed")
+                .border_t_1()
+                .border_color(theme::BORDER)
+            });
+            let confirm = action_row()
                 .test_id("confirm-remove")
                 .child(
                     ui::button("Cancel", Tone::Normal)
@@ -381,7 +502,13 @@ fn body(store: Store, addon: Addon) -> View {
                             move || format!("Deletes {name}'s folders. Its settings stay.")
                         }))
                         .on_press(move || store.answer_remove(true)),
-                )
+                );
+            view()
+                .w_full()
+                .flex_none()
+                .flex_col()
+                .children(warning)
+                .child(confirm)
         })
     };
 
@@ -401,6 +528,8 @@ fn body(store: Store, addon: Addon) -> View {
                 .child(changelog),
         )
         .child(update)
+        .child(reinstall)
+        .child(needed)
         .child(page)
         .child(folder)
         .child(remove)

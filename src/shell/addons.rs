@@ -9,7 +9,7 @@ use nsh_core::prelude::*;
 use super::parts;
 use crate::{
     source::Check,
-    store::{Store, Tab},
+    store::{SortBy, Store, Tab},
     theme::{self, Role},
     ui::{self, MenuRow, RowMenu, RowScroll, Tone, Voice},
     wow::Addon,
@@ -31,6 +31,8 @@ const ACTION_WIDTH: Points = px(60.0);
 /// The column titles: 10pt, semibold, spaced.
 const TITLE_TEXT_SIZE: Points = px(10.0);
 const TITLE_LETTER_SPACING: Points = px(0.8);
+/// The room between a sorted column's title and its arrow.
+const ARROW_GAP: Points = px(4.0);
 /// Below this window width the installed version and the source go.
 const NARROW: f32 = 1100.0;
 
@@ -75,7 +77,7 @@ pub(super) fn region(store: Store) -> View {
         .min_w(px(0.0))
         .child(header)
         .child(strips(store))
-        .child(titles(narrow))
+        .child(titles(store, narrow))
         .child(
             list(store, Tab::Installed, installed, narrow)
                 .style_when(hidden(Tab::Installed), |style| style.hidden()),
@@ -147,6 +149,18 @@ fn strips(store: Store) -> impl IntoElement {
                 .border_b_1()
                 .border_color(theme::BORDER)
         });
+        let installing = store
+            .batch
+            .get()
+            .filter(|batch| batch.done < batch.total)
+            .map(|batch| {
+                ui::strip(
+                    format!("Installing addons: {} of {}…", batch.done, batch.total),
+                    Voice::Waiting,
+                )
+                .border_b_1()
+                .border_color(theme::BORDER)
+            });
         let said = store.said.get().map(|said| {
             view()
                 .w_full()
@@ -168,7 +182,11 @@ fn strips(store: Store) -> impl IntoElement {
                         .on_press(move || store.said.set(None)),
                 )
         });
-        checking.into_iter().chain(said).collect::<Vec<View>>()
+        checking
+            .into_iter()
+            .chain(installing)
+            .chain(said)
+            .collect::<Vec<View>>()
     })
 }
 
@@ -188,9 +206,33 @@ fn edged(cell: View) -> View {
     cell.border_l_1().border_color(theme::BORDER)
 }
 
-/// The titles of the list's columns.
-fn titles(narrow: Memo<bool>) -> View {
-    let title = |says: &'static str| cell().child(text(says).number_of_lines(1));
+/// The titles of the list's columns, which sort it: the sorted one in the
+/// accent, with its way.
+fn titles(store: Store, narrow: Memo<bool>) -> View {
+    let title = move |says: &'static str, by: SortBy, id: &'static str, label: &'static str| {
+        let sorted = move || store.sort.with(|sort| sort.by == by);
+        cell()
+            .gap(ARROW_GAP)
+            .role(AccessibilityRole::Button)
+            .transition_colors()
+            .hover(|style| style.bg(theme::BACKGROUND))
+            .text_color(move || {
+                if sorted() {
+                    theme::ACCENT.get()
+                } else {
+                    theme::TEXT_MUTED.get()
+                }
+            })
+            .label(label)
+            .test_id(id)
+            .on_press(move || store.sort_by(by))
+            .child(text(says).number_of_lines(1))
+            .child(dynamic(move || {
+                store.sort.with(|sort| {
+                    (sort.by == by).then(|| text(if sort.descending { "▾" } else { "▴" }))
+                })
+            }))
+    };
     view()
         .h(LINE)
         .w_full()
@@ -203,17 +245,39 @@ fn titles(narrow: Memo<bool>) -> View {
         .font_weight(FontWeight::SEMIBOLD)
         .letter_spacing(AbsoluteLength::from(TITLE_LETTER_SPACING))
         .text_color(theme::TEXT_MUTED)
-        .child(title("NAME").flex_1().min_w(px(0.0)))
         .child(
-            edged(title("INSTALLED"))
-                .w(VERSION_WIDTH)
-                .style_when(move || narrow.get(), |style| style.hidden()),
+            title("NAME", SortBy::Name, "sort-name", "Sort by name")
+                .flex_1()
+                .min_w(px(0.0)),
         )
-        .child(edged(title("LATEST")).w(VERSION_WIDTH))
         .child(
-            edged(title("SOURCE"))
-                .w(SOURCE_WIDTH)
-                .style_when(move || narrow.get(), |style| style.hidden()),
+            edged(title(
+                "INSTALLED",
+                SortBy::Installed,
+                "sort-installed",
+                "Sort by the installed version",
+            ))
+            .w(VERSION_WIDTH)
+            .style_when(move || narrow.get(), |style| style.hidden()),
+        )
+        .child(
+            edged(title(
+                "LATEST",
+                SortBy::Latest,
+                "sort-latest",
+                "Sort by what the site has",
+            ))
+            .w(VERSION_WIDTH),
+        )
+        .child(
+            edged(title(
+                "SOURCE",
+                SortBy::Source,
+                "sort-source",
+                "Sort by site",
+            ))
+            .w(SOURCE_WIDTH)
+            .style_when(move || narrow.get(), |style| style.hidden()),
         )
         .child(edged(cell()).w(ACTION_WIDTH))
 }
@@ -523,6 +587,10 @@ fn addon_menu(store: Store, shown: Memo<Rc<Vec<usize>>>, row: usize) -> Vec<Menu
     let updatable = untracked(|| store.update_of(&id).is_some());
     let has_page = untracked(|| store.page_of(&id).is_some());
     let ignored = untracked(|| store.ignored(&id));
+    let repairable = untracked(|| store.repair_of(&id).is_some())
+        && store
+            .updating
+            .with_untracked(|updating| !updating.contains(&id));
     let id = Rc::<str>::from(id);
     let about = move |does: fn(Store, &str)| {
         let id = id.clone();
@@ -531,6 +599,12 @@ fn addon_menu(store: Store, shown: Memo<Rc<Vec<usize>>>, row: usize) -> Vec<Menu
     let mut actions = Vec::new();
     if updatable {
         actions.push(ui::menu_row("Update", about(|store, id| store.update(id))));
+    }
+    if repairable {
+        actions.push(ui::menu_row(
+            "Reinstall",
+            about(|store, id| store.reinstall(id)),
+        ));
     }
     if has_page {
         actions.push(ui::menu_row(

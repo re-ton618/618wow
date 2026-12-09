@@ -12,7 +12,7 @@ use nsh_core::storage::Storage;
 use nsh_core::storage::{StorageBackend, StorageChange};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{source::Channel, wow::Tracked};
+use crate::{source::Channel, store::Sort, wow::Tracked};
 
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
@@ -47,6 +47,8 @@ pub(crate) struct StoredSettings {
     pub wago_key: String,
     /// The channel of the addons that name none of their own.
     pub channel: Channel,
+    /// How the addon lists are sorted.
+    pub sort: Sort,
 }
 
 /// Reads and writes the file NSH keeps the app's storage in

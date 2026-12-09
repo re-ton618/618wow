@@ -47,6 +47,18 @@ impl Sources {
             github: self.github.or(other.github),
         }
     }
+
+    /// Whether `other` names the same addon on some site.
+    pub(crate) fn shares(&self, other: &Sources) -> bool {
+        fn same<T: PartialEq>(one: &Option<T>, other: &Option<T>) -> bool {
+            one.is_some() && one == other
+        }
+        same(&self.tukui, &other.tukui)
+            || same(&self.curse, &other.curse)
+            || same(&self.wowi, &other.wowi)
+            || same(&self.wago, &other.wago)
+            || same(&self.github, &other.github)
+    }
 }
 
 /// An addon: one folder, or several that come and go together.
@@ -62,6 +74,8 @@ pub(crate) struct Addon {
     pub folders: Vec<String>,
     pub interfaces: Vec<u32>,
     pub sources: Sources,
+    /// The folders of other addons its folders need, each once.
+    pub deps: Vec<String>,
 }
 
 impl Addon {
@@ -354,6 +368,19 @@ fn addon(folders: &[Folder], main: usize, rest: &[usize]) -> Addon {
             .iter()
             .map(|folder| sources_of(&folder.toc))
             .fold(Sources::default(), Sources::or),
+        deps: all
+            .iter()
+            .flat_map(|folder| &folder.toc.deps)
+            .filter(|dep| {
+                !all.iter()
+                    .any(|folder| folder.name.eq_ignore_ascii_case(dep))
+            })
+            .fold(Vec::new(), |mut deps: Vec<String>, dep| {
+                if !deps.iter().any(|held| held.eq_ignore_ascii_case(dep)) {
+                    deps.push(dep.clone());
+                }
+                deps
+            }),
     }
 }
 
@@ -587,6 +614,13 @@ mod tests {
         let details = &addons[0];
         assert_eq!(details.sources.curse, Some(61284));
         assert_eq!(details.sources.wago.as_deref(), Some("qv63A7Gb"));
+        // Its folders name each other: no other addon is needed.
+        assert!(elvui.deps.is_empty());
+        let windtools = addons
+            .iter()
+            .find(|addon| addon.id == "ElvUI_WindTools")
+            .unwrap();
+        assert_eq!(windtools.deps, ["ElvUI"]);
     }
 
     #[test]

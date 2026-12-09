@@ -175,6 +175,7 @@ fn latest_of(addon: &Addon, flavor: Flavor, channel: Channel, key: &str) -> Foun
             .changelog
             .clone()
             .filter(|notes| !notes.trim().is_empty()),
+        requires: Vec::new(),
     })
 }
 

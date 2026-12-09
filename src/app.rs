@@ -23,6 +23,7 @@ pub fn run() -> impl std::process::Termination {
         platform::AppSource::Rust(
             platform::Root::of::<crate::App>()
                 .app_id(crate::APP_ID)
+                .url_schemes(crate::URL_SCHEMES)
                 .main_window(window)
                 .tokens(crate::theme::tokens())
                 .font(
@@ -43,6 +44,7 @@ pub fn run() -> impl std::process::Termination {
             title: crate::shell::TITLE.to_owned(),
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             app_id: crate::APP_ID.to_owned(),
+            schemes: crate::URL_SCHEMES.map(str::to_owned).to_vec(),
             size: (1280, 800),
             appearance: platform::Appearance::Dark,
             ..Default::default()

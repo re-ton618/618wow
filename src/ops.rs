@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use crate::{
     installer,
     source::{self, Channel, Keys, Latest},
-    wow::{self, Addon, Install, Tracked},
+    wow::{self, Addon, Install, Sources, Tracked},
 };
 
 /// What a file kept off other apps says.
@@ -48,24 +48,62 @@ pub(crate) fn install_link(
     channel: Channel,
 ) -> Result<Added, String> {
     let (sources, latest) = source::resolve(link, install.flavor, keys, channel)?;
+    install_found(install, sources, latest, tracked, "link")
+}
+
+/// Installs `latest`, the newest build of the addon `sources` names. Its
+/// download is unpacked in the stage folder `stage`, which no other
+/// install running at once may share.
+pub(crate) fn install_found(
+    install: &Install,
+    sources: Sources,
+    latest: Latest,
+    tracked: &BTreeMap<String, Tracked>,
+    stage: &str,
+) -> Result<Added, String> {
     let url = latest.download_url.as_deref().ok_or(KEPT_OFF)?;
     let addons_dir = install.addons_dir();
-    let installed = installer::install(&addons_dir, "link", &[], url)?;
+    let installed = installer::install(&addons_dir, stage, &[], url)?;
     let folders = wow::scan(&addons_dir, install.flavor)
         .map_err(|error| format!("Unable to read the addons: {error}."))?;
     let id = wow::main_of(&folders, &installed).unwrap_or_else(|| installed[0].clone());
     let folders = std::iter::once(id.clone())
         .chain(installed.into_iter().filter(|name| *name != id))
         .collect();
+    let held = tracked.get(&id).cloned().unwrap_or_default();
     let tracked = Tracked {
         folders,
         installed: Some(latest.installed()),
-        sources,
-        ..tracked.get(&id).cloned().unwrap_or_default()
+        sources: sources.or(held.sources.clone()),
+        ..held
     };
     Ok(Added {
         id,
         tracked,
         latest,
     })
+}
+
+/// Installs the addon `sources` names, its newest build on `channel`: from
+/// the first site of [`source::usable`] that offers one to download.
+pub(crate) fn install_id(
+    install: &Install,
+    sources: &Sources,
+    keys: &Keys,
+    tracked: &BTreeMap<String, Tracked>,
+    channel: Channel,
+    stage: &str,
+) -> Result<Added, String> {
+    let mut first_why = None;
+    for kind in source::usable(sources, keys) {
+        let why = match source::newest(kind, sources, install.flavor, keys, channel) {
+            Ok(latest) if latest.download_url.is_some() => {
+                return install_found(install, sources.clone(), latest, tracked, stage);
+            }
+            Ok(_) => KEPT_OFF.to_owned(),
+            Err(check) => source::said(check),
+        };
+        first_why.get_or_insert(why);
+    }
+    Err(first_why.unwrap_or_else(|| source::no_source(sources)))
 }

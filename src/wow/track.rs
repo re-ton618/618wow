@@ -21,6 +21,8 @@ pub(crate) struct Tracked {
     pub sources: Sources,
     /// Its channel, where it is not the default.
     pub channel: Option<Channel>,
+    /// The site it is updated from, where the user chose one.
+    pub source: Option<SourceKind>,
 }
 
 impl Tracked {
@@ -30,6 +32,7 @@ impl Tracked {
             && !self.ignored
             && self.sources == Sources::default()
             && self.channel.is_none()
+            && self.source.is_none()
     }
 }
 

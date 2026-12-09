@@ -96,9 +96,11 @@ pub(super) fn bar(store: Store, search: ElementRef) -> impl IntoElement {
         });
     };
     let add = label_cell(|| "Add".to_owned(), move || open.get() == Some(Panel::Add))
-        .label("Install an addon from a link")
+        .label("Install an addon from a link, or the addons of a list")
         .test_id("add-button")
-        .tooltip(ui::hint(|| "Install an addon from a link".to_owned()))
+        .tooltip(ui::hint(|| {
+            "Install an addon from a link, or the addons of a list".to_owned()
+        }))
         .on_press(move || toggle(Panel::Add));
     let export = view()
         .h_full()

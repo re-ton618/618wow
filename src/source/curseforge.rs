@@ -63,7 +63,21 @@ struct File {
     /// The folders it holds, each with its fingerprint.
     #[serde(default)]
     modules: Vec<Module>,
+    /// The mods it names beside it.
+    #[serde(default)]
+    dependencies: Vec<Dependency>,
 }
+
+/// A mod a file names beside it, and how it needs it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Dependency {
+    mod_id: u32,
+    relation_type: u8,
+}
+
+/// The relation of a mod the file cannot do without.
+const REQUIRED: u8 = 3;
 
 #[derive(Deserialize)]
 struct Module {
@@ -269,6 +283,12 @@ fn latest_of(file: &File, page_url: Option<String>) -> Latest {
         download_url: file.download_url.clone(),
         page_url,
         changelog: None,
+        requires: file
+            .dependencies
+            .iter()
+            .filter(|dependency| dependency.relation_type == REQUIRED)
+            .map(|dependency| dependency.mod_id)
+            .collect(),
     }
 }
 
@@ -349,6 +369,18 @@ mod tests {
             answer(&mods.data, 1, Flavor::Forever, Channel::Stable, &[]),
             Err(Check::Unavailable("Not on CurseForge.".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_file_s_required_mods_are_kept() {
+        let file: File = serde_json::from_str(
+            r#"{"id": 1, "displayName": "A", "fileName": "a.zip", "releaseType": 1,
+                "fileDate": "2026-12-01T10:00:00Z", "downloadUrl": null,
+                "dependencies": [{"modId": 5, "relationType": 3},
+                                 {"modId": 6, "relationType": 2}]}"#,
+        )
+        .unwrap();
+        assert_eq!(latest_of(&file, None).requires, [5]);
     }
 
     #[test]

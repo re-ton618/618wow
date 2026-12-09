@@ -29,6 +29,7 @@ mod window_frame;
 
 use nsh_core::{
     desktop::{WindowAttributes, WindowFrameStyle},
+    element::desktop::{current_window, on_reopen},
     prelude::*,
 };
 
@@ -61,6 +62,15 @@ pub(crate) fn shell() -> impl IntoElement {
     // Before anything that renders: making it draws the app in its saved
     // theme. Every view is handed it.
     let store = Store::new();
+    // A site's Install button (the launch's link included), and a later
+    // launch: the window comes forward.
+    spawn(async move {
+        loop {
+            store.install_url(next_url_scheme_open().await);
+        }
+    });
+    let main = current_window();
+    on_reopen(move || main.focus());
     let search = element_ref();
 
     on_key("f5", move |_| store.refresh());

@@ -38,6 +38,15 @@ pub(crate) enum SourceKind {
 }
 
 impl SourceKind {
+    /// Every site, in the order an addon's is picked when it names several.
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Tukui,
+        Self::CurseForge,
+        Self::Wago,
+        Self::WowInterface,
+        Self::GitHub,
+    ];
+
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Tukui => "Tukui",
@@ -57,6 +66,22 @@ impl SourceKind {
             Self::GitHub => "GITHUB",
             Self::Wago => "WAGO",
         }
+    }
+
+    /// What it is saved and picked as.
+    pub(crate) const fn id(self) -> &'static str {
+        match self {
+            Self::Tukui => "tukui",
+            Self::CurseForge => "curseforge",
+            Self::WowInterface => "wowinterface",
+            Self::GitHub => "github",
+            Self::Wago => "wago",
+        }
+    }
+
+    /// The site whose [`id`](Self::id) is `id`.
+    pub(crate) fn of_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.id() == id)
     }
 
     /// Whether the site tells betas from releases.
@@ -116,6 +141,8 @@ pub(crate) struct Latest {
     /// The site's notes on it, where its answer to the check already held
     /// them.
     pub changelog: Option<String>,
+    /// The CurseForge mods it needs beside it, where the site says.
+    pub requires: Vec<u32>,
 }
 
 impl Latest {
@@ -157,45 +184,106 @@ pub(crate) struct Keys {
     pub wago: String,
 }
 
-/// The site `addon` is updated from: the one it was installed from while
-/// it still names it, else the first it names of Tukui, CurseForge (with a
-/// key), Wago (with a key), WoWInterface and GitHub. One site an addon: no
-/// other is tried.
+/// The sites `sources` names that can be asked with `keys`, in the order
+/// of [`SourceKind::ALL`]: Tukui, CurseForge (with a key), Wago (with a
+/// key), WoWInterface and GitHub.
+pub(crate) fn usable(sources: &Sources, keys: &Keys) -> Vec<SourceKind> {
+    SourceKind::ALL
+        .into_iter()
+        .filter(|kind| match kind {
+            SourceKind::Tukui => sources.tukui.is_some(),
+            SourceKind::CurseForge => sources.curse.is_some() && !keys.curseforge.is_empty(),
+            SourceKind::WowInterface => sources.wowi.is_some(),
+            SourceKind::GitHub => sources.github.is_some(),
+            SourceKind::Wago => sources.wago.is_some() && !keys.wago.is_empty(),
+        })
+        .collect()
+}
+
+/// Why no site of `sources` can be asked.
+pub(crate) fn no_source(sources: &Sources) -> String {
+    if sources.curse.is_some() {
+        "Needs a CurseForge API key (Settings).".to_owned()
+    } else if sources.wago.is_some() {
+        "Needs a Wago API key (Settings).".to_owned()
+    } else {
+        "No known source.".to_owned()
+    }
+}
+
+/// The site to ask about an addon of `sources`: `chosen` (the user's),
+/// else `installed` (where it came from), else the first usable one; each
+/// only while it can be asked.
+pub(crate) fn pick(
+    sources: &Sources,
+    chosen: Option<SourceKind>,
+    installed: Option<SourceKind>,
+    keys: &Keys,
+) -> Result<SourceKind, String> {
+    let usable = usable(sources, keys);
+    chosen
+        .filter(|kind| usable.contains(kind))
+        .or_else(|| installed.filter(|kind| usable.contains(kind)))
+        .or_else(|| usable.first().copied())
+        .ok_or_else(|| no_source(sources))
+}
+
+/// The site `addon` is updated from: the one the user chose, else the one
+/// it was installed from, while it still names them, else the first of
+/// [`usable`]. One site an addon: no other is tried.
 pub(crate) fn source_of(
     addon: &Addon,
     tracked: Option<&Tracked>,
     keys: &Keys,
 ) -> Result<SourceKind, String> {
-    let sources = &addon.sources;
-    let usable = |kind: &SourceKind| match kind {
-        SourceKind::Tukui => sources.tukui.is_some(),
-        SourceKind::CurseForge => sources.curse.is_some() && !keys.curseforge.is_empty(),
-        SourceKind::WowInterface => sources.wowi.is_some(),
-        SourceKind::GitHub => sources.github.is_some(),
-        SourceKind::Wago => sources.wago.is_some() && !keys.wago.is_empty(),
-    };
     let installed = tracked
         .and_then(|tracked| tracked.installed.as_ref())
-        .map(|installed| installed.source)
-        .filter(usable);
-    let order = [
-        SourceKind::Tukui,
-        SourceKind::CurseForge,
-        SourceKind::Wago,
-        SourceKind::WowInterface,
-        SourceKind::GitHub,
-    ];
-    installed
-        .or_else(|| order.into_iter().find(usable))
-        .ok_or_else(|| {
-            if sources.curse.is_some() {
-                "Needs a CurseForge API key (Settings).".to_owned()
-            } else if sources.wago.is_some() {
-                "Needs a Wago API key (Settings).".to_owned()
-            } else {
-                "No known source.".to_owned()
-            }
-        })
+        .map(|installed| installed.source);
+    let chosen = tracked.and_then(|tracked| tracked.source);
+    pick(&addon.sources, chosen, installed, keys)
+}
+
+/// The newest build for `flavor` on `channel` of the addon `sources`
+/// names, asked of the site `kind` alone.
+pub(crate) fn newest(
+    kind: SourceKind,
+    sources: &Sources,
+    flavor: Flavor,
+    keys: &Keys,
+    channel: Channel,
+) -> Found {
+    let first = |found: Vec<Found>| found.into_iter().next().unwrap_or_else(stopped);
+    match (kind, sources) {
+        (
+            SourceKind::Tukui,
+            Sources {
+                tukui: Some(id), ..
+            },
+        ) => first(tukui::latest(&[*id], flavor)),
+        (
+            SourceKind::CurseForge,
+            Sources {
+                curse: Some(id), ..
+            },
+        ) => first(curseforge::latest(
+            &[(*id, channel)],
+            flavor,
+            &keys.curseforge,
+        )),
+        (SourceKind::WowInterface, Sources { wowi: Some(id), .. }) => {
+            first(wowinterface::latest(&[*id]))
+        }
+        (
+            SourceKind::GitHub,
+            Sources {
+                github: Some(repo), ..
+            },
+        ) => github::latest(repo, flavor, &keys.github, channel),
+        (SourceKind::Wago, Sources { wago: Some(id), .. }) => {
+            first(wago::latest(&[(id.as_str(), channel)], flavor, &keys.wago))
+        }
+        _ => Err(Check::Unavailable("No known source.".to_owned())),
+    }
 }
 
 /// Whether no site is known for `addon`: none usable, and no CurseForge
@@ -442,6 +530,17 @@ pub(crate) fn resolve(
     channel: Channel,
 ) -> Result<(Sources, Latest), String> {
     let (sources, found) = match link::parse(text)? {
+        link::Link::CurseForgeId { id } => {
+            if keys.curseforge.is_empty() {
+                return Err("Needs a CurseForge API key (Settings).".to_owned());
+            }
+            let sources = Sources {
+                curse: Some(id),
+                ..Sources::default()
+            };
+            let found = newest(SourceKind::CurseForge, &sources, flavor, keys, channel);
+            (sources, found)
+        }
         link::Link::CurseForge { slug } => {
             if keys.curseforge.is_empty() {
                 return Err("Needs a CurseForge API key (Settings).".to_owned());
@@ -489,7 +588,7 @@ pub(crate) fn resolve(
 }
 
 /// What a check that found no build says.
-fn said(check: Check) -> String {
+pub(crate) fn said(check: Check) -> String {
     match check {
         Check::Unavailable(why) | Check::Failed(why) => why,
         Check::UpToDate(_) | Check::Update(_) | Check::Ignored => {
@@ -570,6 +669,7 @@ mod tests {
             folders: vec!["Thing".to_owned()],
             interfaces: Vec::new(),
             sources,
+            deps: Vec::new(),
         }
     }
 
@@ -602,6 +702,7 @@ mod tests {
             download_url: None,
             page_url: None,
             changelog: None,
+            requires: Vec::new(),
         }
     }
 
@@ -683,6 +784,75 @@ mod tests {
         assert_eq!(
             source_of(&addon("1", Sources::default()), None, &keys("key")),
             Err("No known source.".to_owned())
+        );
+        // The site the user chose, while it can be asked.
+        let chosen = |source| Tracked {
+            source: Some(source),
+            ..Tracked::default()
+        };
+        assert_eq!(
+            source_of(&thing, Some(&chosen(SourceKind::GitHub)), &keys("")),
+            Ok(SourceKind::GitHub)
+        );
+        assert_eq!(
+            source_of(&thing, Some(&chosen(SourceKind::CurseForge)), &keys("")),
+            Ok(SourceKind::Tukui)
+        );
+    }
+
+    #[test]
+    fn the_usable_sites_come_in_order_and_a_chosen_one_wins_while_usable() {
+        let all = Sources {
+            tukui: Some(-2),
+            curse: Some(1),
+            wowi: Some(2),
+            wago: Some("x".to_owned()),
+            github: Some("a/b".to_owned()),
+        };
+        let both = Keys {
+            curseforge: "key".to_owned(),
+            wago: "key".to_owned(),
+            ..Keys::default()
+        };
+        assert_eq!(
+            usable(&all, &both),
+            [
+                SourceKind::Tukui,
+                SourceKind::CurseForge,
+                SourceKind::Wago,
+                SourceKind::WowInterface,
+                SourceKind::GitHub
+            ]
+        );
+        assert_eq!(
+            usable(&all, &Keys::default()),
+            [
+                SourceKind::Tukui,
+                SourceKind::WowInterface,
+                SourceKind::GitHub
+            ]
+        );
+        assert_eq!(
+            pick(
+                &all,
+                Some(SourceKind::GitHub),
+                Some(SourceKind::WowInterface),
+                &both
+            ),
+            Ok(SourceKind::GitHub)
+        );
+        assert_eq!(
+            pick(
+                &all,
+                Some(SourceKind::Wago),
+                Some(SourceKind::WowInterface),
+                &Keys::default()
+            ),
+            Ok(SourceKind::WowInterface)
+        );
+        assert_eq!(
+            pick(&all, Some(SourceKind::Wago), None, &Keys::default()),
+            Ok(SourceKind::Tukui)
         );
     }
 

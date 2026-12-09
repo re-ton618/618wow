@@ -67,6 +67,7 @@ fn pick(releases: &[Release], flavor: Flavor, channel: Channel) -> Option<Latest
                 download_url: Some(asset.browser_download_url.clone()),
                 page_url: Some(release.html_url.clone()),
                 changelog: release.body.clone().filter(|body| !body.trim().is_empty()),
+                requires: Vec::new(),
             })
         })
 }

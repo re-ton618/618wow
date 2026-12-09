@@ -6,6 +6,7 @@
   "rust": ".",
   "root": "App",
   "appearance": "dark",
+  "schemes": ["curseforge", "wago-app"],
   "window": {
     "restoreBounds": true
   }

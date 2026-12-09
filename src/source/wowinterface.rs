@@ -44,6 +44,7 @@ fn pick(files: &[File], id: u32) -> Found {
         download_url: Some(file.download_uri.clone()),
         page_url: Some(format!("https://www.wowinterface.com/downloads/info{id}")),
         changelog: (!file.change_log.trim().is_empty()).then(|| file.change_log.clone()),
+        requires: Vec::new(),
     })
 }
 

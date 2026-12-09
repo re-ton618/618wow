@@ -1,5 +1,6 @@
 //! The Add panel, which the Everything Bar's Add cell opens: a link to an
-//! addon's page, and the cell that installs what it leads to.
+//! addon's page, and the cell that installs what it leads to; and the
+//! cells that install the addons of a list.
 
 use nsh_core::prelude::*;
 
@@ -45,6 +46,34 @@ pub(super) fn panel(
                 .disabled(move || store.installing.get() || blank())
                 .on_press(move || store.install_link()),
         );
+    let importing = move || store.batch.with(Option::is_some);
+    let by_list = view()
+        .h(ui::ROW_HEIGHT + ui::EDGE)
+        .w_full()
+        .flex_none()
+        .flex_row()
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .child(
+            ui::button("Import a list…", Tone::Normal)
+                .flex_1()
+                .justify_center()
+                .label("Install the addons of a list file")
+                .test_id("import-file")
+                .disabled(importing)
+                .on_press(move || store.import_file()),
+        )
+        .child(
+            ui::button("Paste a list", Tone::Normal)
+                .flex_1()
+                .justify_center()
+                .border_l_1()
+                .border_color(theme::BORDER)
+                .label("Install the addons of the list on the clipboard")
+                .test_id("import-clipboard")
+                .disabled(importing)
+                .on_press(move || store.import_clipboard()),
+        );
     let said = dynamic(move || {
         let strip = if store.installing.get() {
             ui::strip("Installing…", Voice::Waiting)
@@ -62,6 +91,7 @@ pub(super) fn panel(
         .test_id("install")
         .flex_col()
         .child(by_link)
+        .child(by_list)
         .child(said);
-    ui::floating_panel(anchor, PANEL_WIDTH, "Install from a link", on_close, body)
+    ui::floating_panel(anchor, PANEL_WIDTH, "Add addons", on_close, body)
 }

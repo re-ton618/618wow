@@ -54,6 +54,7 @@ fn pick(addons: &[Addon], id: i32, flavor: Flavor) -> Found {
         download_url: Some(addon.url.clone()),
         page_url: addon.web_url.clone(),
         changelog: None,
+        requires: Vec::new(),
     })
 }
 

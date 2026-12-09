@@ -8,6 +8,7 @@
 //! is [`ops`]'s, which the command line shares.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
     rc::Rc,
@@ -17,9 +18,10 @@ use std::{
 
 use nsh_core::{
     element::Owner,
-    file_dialog::{OpenDialog, SaveDialog},
+    file_dialog::{FileFilter, OpenDialog, SaveDialog},
     prelude::*,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
     backup::{self, Backup},
@@ -28,7 +30,7 @@ use crate::{
     storage,
     theme::ActiveTheme,
     ui::Voice,
-    wow::{self, Addon, Install, Tracked},
+    wow::{self, Addon, Install, Sources, Tracked},
 };
 
 /// How long a strip that says something went well stays.
@@ -43,6 +45,69 @@ pub(crate) enum Tab {
     Installed,
     /// The ones a site has a newer build of.
     Updates,
+}
+
+/// The column the addon lists are sorted by.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SortBy {
+    #[default]
+    Name,
+    Installed,
+    Latest,
+    Source,
+}
+
+/// How the addon lists are sorted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Sort {
+    pub by: SortBy,
+    pub descending: bool,
+}
+
+/// Sorts `shown` (indexes into `addons`, by name) by `sort`; addons that
+/// sort the same stay by name. `source`: the site an addon is updated
+/// from, asked only to sort by it.
+fn order(
+    shown: &mut [usize],
+    addons: &[Addon],
+    sort: Sort,
+    checks: &BTreeMap<String, Check>,
+    source: impl Fn(&Addon) -> Option<SourceKind>,
+) {
+    fn by<K: Ord>(shown: &mut [usize], descending: bool, key: impl Fn(usize) -> K) {
+        if descending {
+            shown.sort_by_cached_key(|&at| Reverse(key(at)));
+        } else {
+            shown.sort_by_cached_key(|&at| key(at));
+        }
+    }
+    let rank = |check: Option<&Check>| match check {
+        Some(Check::Update(_)) => 0,
+        Some(Check::Failed(_)) => 1,
+        Some(Check::UpToDate(_)) => 2,
+        Some(Check::Unavailable(_)) => 3,
+        Some(Check::Ignored) => 4,
+        None => 5,
+    };
+    match sort.by {
+        SortBy::Name => {
+            if sort.descending {
+                shown.reverse();
+            }
+        }
+        SortBy::Installed => by(shown, sort.descending, |at| {
+            addons[at].version.to_lowercase()
+        }),
+        SortBy::Latest => by(shown, sort.descending, |at| {
+            rank(checks.get(&addons[at].id))
+        }),
+        SortBy::Source => by(shown, sort.descending, |at| {
+            let kind = source(&addons[at]);
+            (kind.is_none(), kind.map(SourceKind::tag))
+        }),
+    }
 }
 
 /// What a strip says, and how.
@@ -74,7 +139,71 @@ pub(crate) struct Changelog {
 #[derive(Clone, Copy, Default)]
 struct Tally {
     updated: usize,
+    reinstalled: usize,
     failed: usize,
+}
+
+/// A build in line to be installed over an addon's folders: an update,
+/// or the build it has again (`repair`).
+struct Queued {
+    id: String,
+    latest: Latest,
+    repair: bool,
+}
+
+/// An addon to install by its ids, into `install`.
+struct Wanted {
+    name: String,
+    sources: Sources,
+    install: Install,
+}
+
+/// A run of installs by id: how far it is, and how it went.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub(crate) struct Batch {
+    pub total: usize,
+    pub done: usize,
+    installed: usize,
+    /// Already installed: not asked about.
+    skipped: usize,
+    /// Naming no site.
+    unknown: usize,
+    /// `name: why`.
+    failed: Vec<String>,
+    /// What the run took in: never taken twice.
+    seen: Vec<Sources>,
+}
+
+impl Batch {
+    /// What the strip says once it ran, and how.
+    fn summary(&self) -> (Voice, String) {
+        let others = self.skipped + self.unknown + self.failed.len();
+        let mut said = Vec::new();
+        if self.installed > 0 || others == 0 {
+            said.push(format!("Installed {}.", counted(self.installed, "addon")));
+        }
+        if self.skipped > 0 {
+            said.push(format!("{} already installed.", self.skipped));
+        }
+        if self.unknown > 0 {
+            said.push(format!("{} without a known site.", self.unknown));
+        }
+        if !self.failed.is_empty() {
+            said.push(format!(
+                "{} failed: {}",
+                self.failed.len(),
+                self.failed.join("; ")
+            ));
+        }
+        let voice = if !self.failed.is_empty() {
+            Voice::Failed
+        } else if others == 0 {
+            Voice::Passed
+        } else {
+            Voice::Plain
+        };
+        (voice, said.join(" "))
+    }
 }
 
 /// The folder named on the command line (`618wow <folder>`), whose install
@@ -84,8 +213,15 @@ fn asked_for() -> Option<PathBuf> {
         // A test binary's arguments are its filters.
         return None;
     }
-    std::env::args_os().nth(1).map(PathBuf::from)
+    // A site's Install button starts the app with its link: no folder.
+    std::env::args_os()
+        .nth(1)
+        .filter(|arg| !arg.to_str().is_some_and(crate::is_app_link))
+        .map(PathBuf::from)
 }
+
+/// What a site's Install link says while no install is shown.
+const NO_INSTALL_FOR_LINK: &str = "Open your World of Warcraft folder to install the addon.";
 
 /// `count` and its noun, which takes an `s` past one.
 fn counted(count: usize, noun: &str) -> String {
@@ -116,6 +252,8 @@ pub(crate) struct Store {
     pub keys: Signal<Keys>,
     /// The channel of the addons that name none of their own.
     pub channel: Signal<Channel>,
+    /// How the addon lists are sorted.
+    pub sort: Signal<Sort>,
 
     pub tab: Signal<Tab>,
     /// What the Everything Bar's search field holds: it filters the lists.
@@ -137,6 +275,9 @@ pub(crate) struct Store {
     pub link: Signal<String>,
     pub installing: Signal<bool>,
     pub install_failed: Signal<Option<String>>,
+    /// The run of installs by id (an imported list, missing libraries),
+    /// while one runs.
+    pub batch: Signal<Option<Batch>>,
     /// The settings backups of the install shown, the newest first; what
     /// is being done with them; the one whose restoring waits for its
     /// confirmation, by name.
@@ -147,7 +288,7 @@ pub(crate) struct Store {
     pub changelog: Signal<Option<Changelog>>,
 
     /// The updates waiting for their turn, and how many run.
-    queue: Stored<VecDeque<String>>,
+    queue: Stored<VecDeque<Queued>>,
     running: Signal<usize>,
     tally: Stored<Tally>,
     /// Which reading of the addons is the latest: an older one's answer is
@@ -158,6 +299,14 @@ pub(crate) struct Store {
     /// The addons CurseForge did not know by their fingerprints this run,
     /// by install key and addon id: not asked about again until F5.
     not_found: Stored<BTreeSet<(String, String)>>,
+    /// The installs by id waiting for their turn, how many run, and the
+    /// last of their stage folders' numbers.
+    wanted: Stored<VecDeque<Wanted>>,
+    adding: Stored<usize>,
+    stage_turn: Stored<u64>,
+    /// A site's Install link that came while no install was shown: it is
+    /// installed once one opens.
+    pending_link: Stored<Option<String>>,
 }
 
 impl Store {
@@ -179,6 +328,7 @@ impl Store {
                 wago: settings.wago_key,
             }),
             channel: signal(settings.channel),
+            sort: signal(settings.sort),
             tab: signal(Tab::Installed),
             query: signal(String::new()),
             selected: signal(None),
@@ -191,6 +341,7 @@ impl Store {
             link: signal(String::new()),
             installing: signal(false),
             install_failed: signal(None),
+            batch: signal(None),
             backups: signal(Arc::default()),
             backup_busy: signal(None),
             restoring: signal(None),
@@ -201,6 +352,10 @@ impl Store {
             scan_turn: signal(0),
             auto_checked: signal(BTreeSet::new()),
             not_found: stored(BTreeSet::new()),
+            wanted: stored(VecDeque::new()),
+            adding: stored(0),
+            stage_turn: stored(0),
+            pending_link: stored(None),
         };
         store.detect(asked_for());
         store
@@ -282,8 +437,13 @@ impl Store {
                     self.installs.set(Arc::new(installs));
                     self.ready.set(true);
                 });
-                if let Some(install) = open {
-                    self.open_install(install);
+                match open {
+                    Some(install) => self.open_install(install),
+                    None => {
+                        if self.pending_link.with(|pending| pending.is_some()) {
+                            self.entry_failed.set(Some(NO_INSTALL_FOR_LINK.to_owned()));
+                        }
+                    }
                 }
             },
         );
@@ -308,6 +468,9 @@ impl Store {
             self.changelog.set(None);
         });
         self.scan();
+        if let Some(link) = self.pending_link.with(Option::take) {
+            self.install_from(link, false);
+        }
     }
 
     /// Asks the user for the `World of Warcraft` folder, in the system's
@@ -375,10 +538,33 @@ impl Store {
 
     /// Installs the addon the link in `link` leads to.
     pub(crate) fn install_link(self) {
-        if self.installing.get_untracked() {
+        let link = self.link.with_untracked(|link| link.trim().to_owned());
+        self.install_from(link, true);
+    }
+
+    /// Installs the addon a site's Install button links to (`url`), in the
+    /// install shown; with none shown, once one opens.
+    pub(crate) fn install_url(self, url: String) {
+        if self.install.with_untracked(Option::is_some) {
+            self.install_from(url, false);
             return;
         }
-        let link = self.link.with_untracked(|link| link.trim().to_owned());
+        self.pending_link.with(|pending| *pending = Some(url));
+        if self.ready.get_untracked() {
+            self.entry_failed.set(Some(NO_INSTALL_FOR_LINK.to_owned()));
+        }
+    }
+
+    /// Installs the addon `link` leads to in the install shown. `in_panel`:
+    /// the Add panel's link, which says how it went in the panel; else the
+    /// strip says it.
+    fn install_from(self, link: String, in_panel: bool) {
+        if self.installing.get_untracked() {
+            if !in_panel {
+                self.say(Voice::Waiting, "Another addon is still being installed.");
+            }
+            return;
+        }
         let Some(install) = self.install.get_untracked() else {
             return;
         };
@@ -389,46 +575,229 @@ impl Store {
         let channel = self.channel.get_untracked();
         let tracked = self.tracked.get_untracked();
         let key = install.key();
+        let into = install.clone();
         batch(|| {
             self.installing.set(true);
             self.install_failed.set(None);
         });
+        if !in_panel {
+            self.say(Voice::Waiting, "Installing the addon…");
+        }
         self.job(
             move || ops::install_link(&install, &link, &keys, &tracked, channel),
             move |added| {
                 self.installing.set(false);
                 let added = match added {
                     Ok(added) => added,
-                    Err(why) => {
+                    Err(why) if in_panel => {
                         self.install_failed.set(Some(why));
                         return;
                     }
+                    Err(why) => {
+                        self.say(Voice::Failed, why);
+                        return;
+                    }
                 };
-                let ops::Added {
-                    id,
-                    tracked,
-                    latest,
-                } = added;
-                storage::update_tracked(&key, |held| {
-                    held.insert(id.clone(), tracked.clone());
-                });
-                if self.install_key().as_deref() != Some(&key) {
-                    return;
-                }
-                let said = format!("Installed {id} {}.", latest.version);
-                batch(|| {
-                    self.tracked
-                        .update(|held| drop(Arc::make_mut(held).insert(id.clone(), tracked)));
-                    self.checks.update(|checks| {
-                        Rc::make_mut(checks).insert(id.clone(), Check::UpToDate(Box::new(latest)));
+                let said = format!("Installed {} {}.", added.id, added.latest.version);
+                if self.keep_added(&key, &added) {
+                    self.want_needed(&into, &added.latest);
+                    batch(|| {
+                        self.selected.set(Some(added.id));
+                        if in_panel {
+                            self.link.set(String::new());
+                        }
                     });
-                    self.selected.set(Some(id));
-                    self.link.set(String::new());
-                });
-                self.scan();
+                    self.scan();
+                }
                 self.say(Voice::Passed, said);
             },
         );
+    }
+
+    /// Keeps `added`, installed in the install `key`: in storage, and in
+    /// the signals while that install is shown. Whether it is.
+    fn keep_added(self, key: &str, added: &ops::Added) -> bool {
+        let ops::Added {
+            id,
+            tracked,
+            latest,
+        } = added;
+        storage::update_tracked(key, |held| {
+            held.insert(id.clone(), tracked.clone());
+        });
+        if self.install_key().as_deref() != Some(key) {
+            return false;
+        }
+        batch(|| {
+            self.tracked.update(|held| {
+                Arc::make_mut(held).insert(id.clone(), tracked.clone());
+            });
+            self.checks.update(|checks| {
+                Rc::make_mut(checks).insert(id.clone(), Check::UpToDate(Box::new(latest.clone())));
+            });
+        });
+        true
+    }
+
+    // ----- installs by id ----------------------------------------------
+
+    /// Whether an addon of `sources` is installed, kept, or taken into the
+    /// run of installs by id (tracked).
+    fn has(self, sources: &Sources) -> bool {
+        self.addons
+            .with(|addons| addons.iter().any(|addon| addon.sources.shares(sources)))
+            || self
+                .tracked
+                .with(|tracked| tracked.values().any(|held| held.sources.shares(sources)))
+            || self.batch.with(|batch| {
+                batch
+                    .as_ref()
+                    .is_some_and(|batch| batch.seen.iter().any(|seen| seen.shares(sources)))
+            })
+    }
+
+    /// Puts the addons of `wanted` that are not had yet in line, in the
+    /// run of installs by id (started if none runs). How many it took.
+    fn want(self, wanted: Vec<Wanted>) -> usize {
+        let mut taken: Vec<Wanted> = Vec::new();
+        for one in wanted {
+            let had = untracked(|| self.has(&one.sources))
+                || taken.iter().any(|held| held.sources.shares(&one.sources));
+            if !had {
+                taken.push(one);
+            }
+        }
+        let count = taken.len();
+        if count == 0 {
+            return 0;
+        }
+        self.batch.update(|batch| {
+            let batch = batch.get_or_insert_with(Batch::default);
+            batch.total += count;
+            batch
+                .seen
+                .extend(taken.iter().map(|one| one.sources.clone()));
+        });
+        self.wanted.with(|queue| queue.extend(taken));
+        self.pump_wanted();
+        count
+    }
+
+    /// Starts the installs by id in line, while fewer than the most run.
+    fn pump_wanted(self) {
+        while self.adding.get() < MAX_PARALLEL_UPDATES {
+            let Some(wanted) = self.wanted.with(VecDeque::pop_front) else {
+                break;
+            };
+            let turn = self.stage_turn.with(|turn| {
+                *turn += 1;
+                *turn
+            });
+            self.adding.with(|adding| *adding += 1);
+            let keys = self.keys.get_untracked();
+            let channel = self.channel.get_untracked();
+            let key = wanted.install.key();
+            let tracked = if self.install_key().as_deref() == Some(&key) {
+                self.tracked.get_untracked()
+            } else {
+                Arc::new(storage::load_tracked(&key))
+            };
+            let (install, sources) = (wanted.install.clone(), wanted.sources.clone());
+            self.job(
+                move || {
+                    let stage = format!("id-{turn}");
+                    ops::install_id(&install, &sources, &keys, &tracked, channel, &stage)
+                },
+                move |added| self.added_by_id(wanted, added),
+            );
+        }
+    }
+
+    /// Takes in how installing `wanted` went, then starts the next; says
+    /// how the run went once all ran.
+    fn added_by_id(self, wanted: Wanted, added: Result<ops::Added, String>) {
+        self.adding.with(|adding| *adding -= 1);
+        let failed = match added {
+            Ok(added) => {
+                if self.keep_added(&wanted.install.key(), &added) {
+                    self.want_needed(&wanted.install, &added.latest);
+                }
+                None
+            }
+            Err(why) => Some(format!("{}: {why}", wanted.name)),
+        };
+        self.batch.update(|batch| {
+            if let Some(batch) = batch {
+                batch.done += 1;
+                match failed {
+                    Some(failed) => batch.failed.push(failed),
+                    None => batch.installed += 1,
+                }
+            }
+        });
+        self.pump_wanted();
+        if self.adding.get() == 0 && self.wanted.with(|queue| queue.is_empty()) {
+            self.finish_batch();
+        }
+    }
+
+    /// The CurseForge mods `latest` needs beside it that are not had
+    /// (tracked).
+    pub(crate) fn missing(self, latest: &Latest) -> Vec<u32> {
+        latest
+            .requires
+            .iter()
+            .copied()
+            .filter(|&id| {
+                !self.has(&Sources {
+                    curse: Some(id),
+                    ..Sources::default()
+                })
+            })
+            .collect()
+    }
+
+    /// Installs into `install` the mods `latest` needs that are missing.
+    fn want_needed(self, install: &Install, latest: &Latest) {
+        let wanted = untracked(|| self.missing(latest))
+            .into_iter()
+            .map(|id| Wanted {
+                name: format!("CurseForge mod {id}"),
+                sources: Sources {
+                    curse: Some(id),
+                    ..Sources::default()
+                },
+                install: install.clone(),
+            })
+            .collect();
+        self.want(wanted);
+    }
+
+    /// Installs the mods the addon `id`'s newest build needs that are
+    /// missing.
+    pub(crate) fn install_needed(self, id: &str) {
+        let Some(install) = self.install.get_untracked() else {
+            return;
+        };
+        let latest = self.checks.with_untracked(|checks| match checks.get(id) {
+            Some(Check::Update(latest) | Check::UpToDate(latest)) => Some(Latest::clone(latest)),
+            _ => None,
+        });
+        if let Some(latest) = latest {
+            self.want_needed(&install, &latest);
+        }
+    }
+
+    /// Ends the run of installs by id: reads the addons again and says how
+    /// it went.
+    fn finish_batch(self) {
+        let Some(batch) = self.batch.get_untracked() else {
+            return;
+        };
+        self.batch.set(None);
+        self.scan();
+        let (voice, said) = batch.summary();
+        self.say(voice, said);
     }
 
     // ----- addons ------------------------------------------------------
@@ -650,77 +1019,107 @@ impl Store {
         })
     }
 
+    /// The addon `id`'s build, when it is up to date and the app can
+    /// install it again (tracked).
+    pub(crate) fn repair_of(self, id: &str) -> Option<Latest> {
+        self.checks.with(|checks| match checks.get(id) {
+            Some(Check::UpToDate(latest)) if latest.download_url.is_some() => {
+                Some(Latest::clone(latest))
+            }
+            _ => None,
+        })
+    }
+
     /// Updates the addon `id`.
     pub(crate) fn update(self, id: &str) {
-        self.enqueue(vec![id.to_owned()]);
+        if let Some(latest) = untracked(|| self.update_of(id)) {
+            self.enqueue(vec![Queued {
+                id: id.to_owned(),
+                latest,
+                repair: false,
+            }]);
+        }
+    }
+
+    /// Downloads the addon `id`'s build again over its folders.
+    pub(crate) fn reinstall(self, id: &str) {
+        if let Some(latest) = untracked(|| self.repair_of(id)) {
+            self.enqueue(vec![Queued {
+                id: id.to_owned(),
+                latest,
+                repair: true,
+            }]);
+        }
     }
 
     /// Updates every addon there is an update of.
     pub(crate) fn update_all(self) {
-        let ids = self.checks.with_untracked(|checks| {
+        let builds = self.checks.with_untracked(|checks| {
             checks
                 .iter()
-                .filter(|(_, check)| {
-                    matches!(check, Check::Update(latest) if latest.download_url.is_some())
+                .filter_map(|(id, check)| match check {
+                    Check::Update(latest) if latest.download_url.is_some() => Some(Queued {
+                        id: id.clone(),
+                        latest: Latest::clone(latest),
+                        repair: false,
+                    }),
+                    _ => None,
                 })
-                .map(|(id, _)| id.clone())
                 .collect()
         });
-        self.enqueue(ids);
+        self.enqueue(builds);
     }
 
-    /// Puts the addons `ids` that can be updated, and are not yet, in line.
-    fn enqueue(self, ids: Vec<String>) {
-        let ids: Vec<String> = ids
-            .into_iter()
-            .filter(|id| {
-                untracked(|| self.update_of(id).is_some())
-                    && self
-                        .updating
-                        .with_untracked(|updating| !updating.contains(id))
-            })
-            .collect();
-        if ids.is_empty() {
+    /// Puts `builds` in line, but those of addons already in line.
+    fn enqueue(self, builds: Vec<Queued>) {
+        let builds: Vec<Queued> = self.updating.with_untracked(|updating| {
+            builds
+                .into_iter()
+                .filter(|build| !updating.contains(&build.id))
+                .collect()
+        });
+        if builds.is_empty() {
             return;
         }
         self.updating
-            .update(|updating| updating.extend(ids.iter().cloned()));
-        self.queue.with(|queue| queue.extend(ids));
+            .update(|updating| updating.extend(builds.iter().map(|build| build.id.clone())));
+        self.queue.with(|queue| queue.extend(builds));
         self.pump();
     }
 
-    /// Starts the updates in line, while fewer than the most run. Once all
+    /// Starts the builds in line, while fewer than the most run. Once all
     /// ran, reads the addons again and says how it went.
     fn pump(self) {
         let Some(install) = self.install.get_untracked() else {
             return;
         };
         while self.running.get_untracked() < MAX_PARALLEL_UPDATES {
-            let Some(id) = self.queue.with(VecDeque::pop_front) else {
+            let Some(queued) = self.queue.with(VecDeque::pop_front) else {
                 break;
             };
-            let addon = self.addon(&id);
-            let latest = untracked(|| self.update_of(&id));
-            let Some((addon, latest)) = addon.zip(latest) else {
+            let Some(addon) = self.addon(&queued.id) else {
                 self.updating.update(|updating| {
-                    updating.remove(&id);
+                    updating.remove(&queued.id);
                 });
                 continue;
             };
-            let held = self.tracked.with_untracked(|held| held.get(&id).cloned());
+            let held = self
+                .tracked
+                .with_untracked(|held| held.get(&queued.id).cloned());
             self.running.update(|running| *running += 1);
             let (install, key) = (install.clone(), install.key());
-            let wanted = latest.clone();
+            let wanted = queued.latest.clone();
             self.job(
                 move || ops::update(&install, &addon, held.as_ref(), &wanted),
-                move |installed| self.installed(&key, id, latest, installed),
+                move |installed| self.installed(&key, queued, installed),
             );
         }
     }
 
-    /// Takes in how updating the addon `id` of the install `key` to
-    /// `latest` went, then starts the next.
-    fn installed(self, key: &str, id: String, latest: Latest, installed: Result<Tracked, String>) {
+    /// Takes in how installing `queued` over its addon of the install
+    /// `key` went, then starts the next.
+    fn installed(self, key: &str, queued: Queued, installed: Result<Tracked, String>) {
+        let Queued { id, latest, repair } = queued;
         self.running.update(|running| *running -= 1);
         let shown = self.install_key().as_deref() == Some(key);
         match installed {
@@ -738,10 +1137,20 @@ impl Store {
                         });
                     });
                 }
-                self.tally.with(|tally| tally.updated += 1);
+                self.tally.with(|tally| {
+                    if repair {
+                        tally.reinstalled += 1;
+                    } else {
+                        tally.updated += 1;
+                    }
+                });
             }
             Err(why) => {
-                let said = format!("Update failed: {why}");
+                let said = if repair {
+                    format!("Reinstall failed: {why}")
+                } else {
+                    format!("Update failed: {why}")
+                };
                 if shown {
                     self.checks.update(|checks| {
                         Rc::make_mut(checks).insert(id.clone(), Check::Failed(said.clone()));
@@ -759,11 +1168,18 @@ impl Store {
         if done {
             let tally = self.tally.replace(Tally::default());
             self.scan();
-            if tally.updated > 0 && tally.failed == 0 {
-                self.say(
-                    Voice::Passed,
-                    format!("Updated {}.", counted(tally.updated, "addon")),
-                );
+            if tally.failed == 0 {
+                let said: Vec<String> = [
+                    ("Updated", tally.updated),
+                    ("Reinstalled", tally.reinstalled),
+                ]
+                .into_iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(done, count)| format!("{done} {}.", counted(count, "addon")))
+                .collect();
+                if !said.is_empty() {
+                    self.say(Voice::Passed, said.join(" "));
+                }
             }
         }
     }
@@ -814,6 +1230,29 @@ impl Store {
                 }
             },
         );
+    }
+
+    /// The names of the other addons that need one of the addon `id`'s
+    /// folders (tracked).
+    pub(crate) fn needed_by(self, id: &str) -> Vec<String> {
+        self.addons.with(|addons| {
+            let Some(addon) = addons.iter().find(|addon| addon.id == id) else {
+                return Vec::new();
+            };
+            addons
+                .iter()
+                .filter(|other| {
+                    other.id != id
+                        && other.deps.iter().any(|dep| {
+                            addon
+                                .folders
+                                .iter()
+                                .any(|folder| folder.eq_ignore_ascii_case(dep))
+                        })
+                })
+                .map(|other| other.name.clone())
+                .collect()
+        })
     }
 
     /// The addon `id` of the install shown.
@@ -945,13 +1384,15 @@ impl Store {
     }
 
     /// The addons `tab` lists, as indexes into `addons`: those whose name
-    /// or a folder holds the search; on Updates, those with an update.
+    /// or a folder holds the search; on Updates, those with an update. In
+    /// the order of [`Store::sort`].
     pub(crate) fn shown(self, tab: Tab) -> Memo<Rc<Vec<usize>>> {
         computed(move || {
             let query = self.query.with(|query| query.trim().to_lowercase());
             let checks = self.checks.get();
+            let sort = self.sort.get();
             self.addons.with(|addons| {
-                let shown = addons
+                let mut shown: Vec<usize> = addons
                     .iter()
                     .enumerate()
                     .filter(|(_, addon)| {
@@ -968,9 +1409,23 @@ impl Store {
                     })
                     .map(|(at, _)| at)
                     .collect();
+                order(&mut shown, addons, sort, &checks, |addon| {
+                    self.source_of(addon).ok()
+                });
                 Rc::new(shown)
             })
         })
+    }
+
+    /// Sorts the addon lists by `by`; by it again, the other way.
+    pub(crate) fn sort_by(self, by: SortBy) {
+        let held = self.sort.get_untracked();
+        let sort = Sort {
+            by,
+            descending: held.by == by && !held.descending,
+        };
+        storage::update_settings(|settings| settings.sort = sort);
+        self.sort.set(sort);
     }
 
     /// The site the addon `id` is updated from (tracked).
@@ -1156,6 +1611,121 @@ impl Store {
         });
     }
 
+    /// Installs the addons of a list file the user picks.
+    pub(crate) fn import_file(self) {
+        let dialog = OpenDialog::files()
+            .title("Import an addon list")
+            .button_label("Import")
+            .filter(FileFilter::new("Addon list", ["json"]));
+        self.owner.run(|| {
+            spawn(async move {
+                match pick_paths(dialog).await {
+                    Ok(picked) => {
+                        if let Some(path) = picked.into_iter().flatten().next() {
+                            self.job(
+                                move || std::fs::read_to_string(path),
+                                move |read| match read {
+                                    Ok(text) => self.import(text),
+                                    Err(error) => self.say(
+                                        Voice::Failed,
+                                        format!("Unable to read the list: {error}."),
+                                    ),
+                                },
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        self.say(
+                            Voice::Failed,
+                            format!("The open dialog did not open: {error}."),
+                        );
+                    }
+                }
+            });
+        });
+    }
+
+    /// Installs the addons of the list on the clipboard.
+    pub(crate) fn import_clipboard(self) {
+        self.owner.run(|| {
+            spawn(async move {
+                let text = clipboard_string().await;
+                if text.trim().is_empty() {
+                    self.say(Voice::Failed, "The clipboard holds no text.");
+                } else {
+                    self.import(text);
+                }
+            });
+        });
+    }
+
+    /// Installs the addons of the list `text` the install shown lacks,
+    /// each its newest build for that install.
+    fn import(self, text: String) {
+        let Some(install) = self.install.get_untracked() else {
+            return;
+        };
+        if self.batch.with_untracked(Option::is_some) {
+            self.say(Voice::Waiting, "Addons are still being installed.");
+            return;
+        }
+        let listed = match wow::read_list(&text) {
+            Ok(listed) => listed,
+            Err(why) => {
+                self.say(Voice::Failed, why);
+                return;
+            }
+        };
+        if listed.is_empty() {
+            self.say(Voice::Plain, "The list holds no addon.");
+            return;
+        }
+        let (mut skipped, mut unknown, mut wanted) = (0, 0, Vec::new());
+        self.addons.with_untracked(|addons| {
+            for entry in listed {
+                let installed = addons.iter().any(|addon| {
+                    addon.sources.shares(&entry.sources)
+                        || (!entry.folder.is_empty()
+                            && addon
+                                .folders
+                                .iter()
+                                .any(|folder| folder.eq_ignore_ascii_case(&entry.folder)))
+                });
+                if installed {
+                    skipped += 1;
+                } else if entry.sources == Sources::default() {
+                    unknown += 1;
+                } else {
+                    let name = if entry.name.is_empty() {
+                        entry.folder
+                    } else {
+                        entry.name
+                    };
+                    wanted.push(Wanted {
+                        name,
+                        sources: entry.sources,
+                        install: install.clone(),
+                    });
+                }
+            }
+        });
+        let asked = wanted.len();
+        self.batch.set(Some(Batch {
+            skipped,
+            unknown,
+            ..Batch::default()
+        }));
+        let taken = self.want(wanted);
+        self.batch.update(|batch| {
+            if let Some(batch) = batch {
+                batch.skipped += asked - taken;
+            }
+        });
+        if taken == 0 {
+            self.finish_batch();
+        }
+    }
+
     // ----- settings ----------------------------------------------------
 
     /// Makes `channel` the one of the addons that name none of their own,
@@ -1187,6 +1757,42 @@ impl Store {
         self.check();
     }
 
+    /// The sites the addon can be updated from, in order (tracked).
+    pub(crate) fn sites_of(self, addon: &Addon) -> Vec<SourceKind> {
+        self.keys.with(|keys| source::usable(&addon.sources, keys))
+    }
+
+    /// The site the addon is updated from where the user chooses none
+    /// (tracked).
+    pub(crate) fn default_source_of(self, addon: &Addon) -> Option<SourceKind> {
+        let keys = self.keys.get();
+        self.tracked.with(|tracked| {
+            let installed = tracked
+                .get(&addon.id)
+                .and_then(|held| held.installed.as_ref())
+                .map(|installed| installed.source);
+            source::pick(&addon.sources, None, installed, &keys).ok()
+        })
+    }
+
+    /// The site the user chose for the addon `id` (tracked).
+    pub(crate) fn source_choice_of(self, id: &str) -> Option<SourceKind> {
+        self.tracked
+            .with(|tracked| tracked.get(id).and_then(|held| held.source))
+    }
+
+    /// Has the addon `id` updated from `source`, or from its default site
+    /// (`None`), and checks again.
+    pub(crate) fn set_addon_source(self, id: &str, source: Option<SourceKind>) {
+        if untracked(|| self.source_choice_of(id)) == source {
+            return;
+        }
+        self.change_tracked(id, |held| held.source = source);
+        self.checks
+            .update(|checks| drop(Rc::make_mut(checks).remove(id)));
+        self.check();
+    }
+
     /// Keeps the user's keys to the sites, and checks again with them.
     pub(crate) fn set_keys(self, keys: Keys) {
         let keys = Keys {
@@ -1204,5 +1810,89 @@ impl Store {
         });
         self.keys.set(keys);
         self.check();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_of_installs_says_only_what_happened() {
+        let batch = |installed, skipped, unknown, failed: &[&str]| Batch {
+            installed,
+            skipped,
+            unknown,
+            failed: failed.iter().map(|why| (*why).to_owned()).collect(),
+            ..Batch::default()
+        };
+        assert_eq!(
+            batch(2, 0, 0, &[]).summary(),
+            (Voice::Passed, "Installed 2 addons.".to_owned())
+        );
+        assert_eq!(
+            batch(0, 0, 0, &[]).summary(),
+            (Voice::Passed, "Installed 0 addons.".to_owned())
+        );
+        assert_eq!(
+            batch(1, 3, 1, &[]).summary(),
+            (
+                Voice::Plain,
+                "Installed 1 addon. 3 already installed. 1 without a known site.".to_owned()
+            )
+        );
+        assert_eq!(
+            batch(0, 1, 0, &["A: No.", "B: Gone."]).summary(),
+            (
+                Voice::Failed,
+                "1 already installed. 2 failed: A: No.; B: Gone.".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn the_lists_sort_by_a_column_and_keep_name_order_among_equals() {
+        let addon = |id: &str| Addon {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            version: String::new(),
+            author: String::new(),
+            notes: String::new(),
+            folders: vec![id.to_owned()],
+            interfaces: Vec::new(),
+            sources: Sources::default(),
+            deps: Vec::new(),
+        };
+        let addons = ["A", "B", "C", "D"].map(addon);
+        let latest = Box::new(Latest {
+            source: SourceKind::Tukui,
+            version: "1".to_owned(),
+            file_id: None,
+            file_name: String::new(),
+            download_url: None,
+            page_url: None,
+            changelog: None,
+            requires: Vec::new(),
+        });
+        let checks = BTreeMap::from([
+            ("A".to_owned(), Check::UpToDate(latest.clone())),
+            ("B".to_owned(), Check::Update(latest.clone())),
+            ("C".to_owned(), Check::UpToDate(latest)),
+        ]);
+        let sorted = |by, descending| {
+            let mut shown = vec![0, 1, 2, 3];
+            order(
+                &mut shown,
+                &addons,
+                Sort { by, descending },
+                &checks,
+                |_| None,
+            );
+            shown
+        };
+        assert_eq!(sorted(SortBy::Latest, false), [1, 0, 2, 3]);
+        assert_eq!(sorted(SortBy::Latest, true), [3, 0, 2, 1]);
+        assert_eq!(sorted(SortBy::Name, true), [3, 2, 1, 0]);
+        assert_eq!(sorted(SortBy::Name, false), [0, 1, 2, 3]);
     }
 }

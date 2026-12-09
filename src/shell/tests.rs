@@ -25,7 +25,9 @@ fn start(roots: &[&Path]) -> Headless {
 /// The app as it runs on a desktop, where there is a mouse to hover and
 /// to turn the wheel with, in a window of the default size.
 fn desktop(storage: std::sync::Arc<MemoryStorage>) -> EngineConfig {
-    let mut config = EngineConfig::new(nsh_testing::windowed_root::<crate::App>());
+    let mut config = EngineConfig::new(
+        nsh_testing::windowed_root::<crate::App>().url_schemes(crate::URL_SCHEMES),
+    );
     config.viewport = Size::new(px(1280.0), px(800.0));
     config.environment.os = nsh_core::platform::Os::Windows;
     config.environment.idiom = nsh_core::platform::Idiom::Desktop;
@@ -253,4 +255,116 @@ fn an_addon_with_no_toc_for_the_flavor_is_tagged() {
     let mut app = start(&[&root]);
     app.wait_for("label:Plain Addon >> text:NO TOC").unwrap();
     assert!(!on_screen(&app, "label:ElvUI Forever >> text:NO TOC"));
+}
+
+#[test]
+fn a_pasted_list_installs_what_is_missing_and_says_how_it_went() {
+    let (_dir, root) = install();
+    let mut app = start(&[&root]);
+    app.wait_for("label:RatingBuster").unwrap();
+    let list = serde_json::json!({
+        "format": "618wow-addons",
+        "version": 1,
+        "flavor": "forever",
+        "addons": [
+            { "name": "RatingBuster", "folder": "RatingBuster", "curse": 837687 },
+            { "name": "Nowhere", "folder": "Nowhere" },
+            { "name": "Questie", "folder": "Questie", "curse": 334372 }
+        ]
+    });
+    app.set_clipboard(Some(list.to_string()));
+    app.press("id:add-button").unwrap();
+    app.press("id:import-clipboard").unwrap();
+    app.wait_for(
+        "id:said >> text:1 already installed. 1 without a known site. 1 failed: Questie: Needs a CurseForge API key (Settings).",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_picked_file_that_is_no_list_says_so() {
+    let (dir, root) = install();
+    let file = dir.path().join("list.json");
+    fs::write(&file, "{}").unwrap();
+    let mut app = start(&[&root]);
+    app.wait_for("label:RatingBuster").unwrap();
+    app.on_pick_paths(vec![file]).unwrap();
+    app.press("id:add-button").unwrap();
+    app.press("id:import-file").unwrap();
+    app.wait_for("id:said >> text:/^Not an addon list: /")
+        .unwrap();
+}
+
+#[test]
+fn a_site_s_install_button_installs_in_the_install_shown() {
+    let (_dir, root) = install();
+    let mut app = start(&[&root]);
+    app.wait_for("label:RatingBuster").unwrap();
+    app.open_with_url("curseforge://install?addonId=1&fileId=2")
+        .unwrap();
+    app.wait_for("id:said >> text:Needs a CurseForge API key (Settings).")
+        .unwrap();
+}
+
+#[test]
+fn an_addon_on_several_sites_offers_a_choice_of_site() {
+    let (_dir, root) = install();
+    let twin = root.join("_forever_/Interface/AddOns/Twin");
+    fs::create_dir_all(&twin).unwrap();
+    fs::write(
+        twin.join("Twin.toc"),
+        "## Title: Twin\n## X-WoWI-ID: 1\n## X-Website: https://github.com/a/b\n",
+    )
+    .unwrap();
+    let mut app = start(&[&root]);
+    app.wait_for("label:Twin").unwrap();
+    app.press("label:Twin").unwrap();
+    app.wait_for("id:detail >> text:Default (WoWInterface)")
+        .unwrap();
+
+    app.press("label:Auction House DataBase (AHDB)").unwrap();
+    app.wait_for("id:detail >> text:v2.8.2").unwrap();
+    assert!(on_screen(&app, "id:detail >> text:WoWInterface"));
+    assert!(!on_screen(&app, "id:detail >> text:/^Default \\(/"));
+}
+
+#[test]
+fn removing_an_addon_another_needs_says_which() {
+    let (_dir, root) = install();
+    let needy = root.join("_forever_/Interface/AddOns/Needy");
+    fs::create_dir_all(&needy).unwrap();
+    fs::write(
+        needy.join("Needy.toc"),
+        "## Title: Needy\n## Dependencies: Plain\n",
+    )
+    .unwrap();
+    let mut app = start(&[&root]);
+    app.wait_for("label:Plain Addon").unwrap();
+    app.press("label:Plain Addon").unwrap();
+    app.press("id:remove").unwrap();
+    app.wait_for("id:remove-needed >> text:Needed by Needy.")
+        .unwrap();
+
+    app.press("label:RatingBuster").unwrap();
+    app.press("id:remove").unwrap();
+    app.wait_for("id:remove-confirm").unwrap();
+    assert!(!on_screen(&app, "id:remove-needed"));
+}
+
+#[test]
+fn a_column_title_sorts_the_list_and_the_sort_is_kept() {
+    let (_dir, root) = install();
+    let settings = serde_json::json!({ "roots": [root.display().to_string()] });
+    let storage = MemoryStorage::new(Some((SETTINGS_KEY.to_owned(), settings.to_string())));
+    let mut app = Headless::start(desktop(storage.clone())).unwrap();
+    app.wait_for("label:RatingBuster").unwrap();
+    assert!(on_screen(&app, "id:sort-name >> text:▴"));
+    app.press("id:sort-latest").unwrap();
+    app.wait_for("id:sort-latest >> text:▴").unwrap();
+    assert!(!on_screen(&app, "id:sort-name >> text:▴"));
+    drop(app);
+
+    let mut app = Headless::start(desktop(storage)).unwrap();
+    app.wait_for("label:RatingBuster").unwrap();
+    app.wait_for("id:sort-latest >> text:▴").unwrap();
 }
