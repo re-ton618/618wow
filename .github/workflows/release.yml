@@ -1,0 +1,116 @@
+# Builds the Windows release: the installer (`618wow-<version>-setup.exe`)
+# and a portable zip (`618wow-<version>-windows-x64.zip`).
+#
+# - A tag `v<version>` (matching nsh.json's "version") makes a draft GitHub
+#   Release with both attached; publish it from the Releases page.
+# - Run by hand (Actions › Release › Run workflow), it only builds: the
+#   files are the run's artifacts.
+#
+# Signing is on once the repository has the secrets WINDOWS_CERT_PFX (the
+# .pfx, base64) and WINDOWS_CERT_PASSWORD; without them the files are
+# unsigned and SmartScreen warns about an unknown publisher.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # The NSH the app is built with: keep it with nsh-core's version in
+  # Cargo.toml.
+  NSH_VERSION: v0.8.1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      SIGN: ${{ secrets.WINDOWS_CERT_PFX != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            .nsh/rust -> target
+
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Get-Content nsh.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "The tag $env:GITHUB_REF_NAME is not v$version, nsh.json's version."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Install NSH and Inno Setup
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          "$env:LOCALAPPDATA\nsh\bin" >> $env:GITHUB_PATH
+          choco install innosetup -y --no-progress
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Package
+        run: nsh package --target windows
+
+      - name: Sign
+        if: env.SIGN == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'cert.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          function Sign($file) {
+            & $signtool.FullName sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
+              /f $pfx /p $env:WINDOWS_CERT_PASSWORD $file
+            if ($LASTEXITCODE) { throw "signtool could not sign $file" }
+          }
+          try {
+            # The app first, so the installer is built again around the
+            # signed one; then the installer.
+            Sign '.nsh\out\618wow\618wow.exe'
+            & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q '.nsh\out\618wow.iss'
+            if ($LASTEXITCODE) { throw 'Inno Setup could not build the installer' }
+            Sign '.nsh\out\618wow-setup.exe'
+          } finally {
+            Remove-Item $pfx
+          }
+
+      - name: Collect
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          New-Item dist -ItemType Directory | Out-Null
+          Copy-Item '.nsh\out\618wow-setup.exe' "dist\618wow-$version-setup.exe"
+          Compress-Archive -Path '.nsh\out\618wow' -DestinationPath "dist\618wow-$version-windows-x64.zip"
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 618wow-${{ steps.version.outputs.version }}-windows
+          path: dist/*
+
+      - name: Draft the release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 618wow ${{ steps.version.outputs.version }}
+          draft: true
+          generate_release_notes: true
+          files: dist/*

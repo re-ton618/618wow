@@ -423,7 +423,7 @@ fn zip_file(dir: &Path, name: &str, files: &[(&str, &str)]) -> String {
         writer.write_all(text.as_bytes()).unwrap();
     }
     writer.finish().unwrap();
-    format!("file://{}", path.display())
+    nsh_core::platform::clipboard::file_url(&path.display().to_string())
 }
 
 #[test]
@@ -453,7 +453,7 @@ fn dropped_zips_are_offered_all_checked_and_the_checked_ones_installed() {
     );
     let notes = dir.path().join("notes.txt");
     fs::write(&notes, "not a zip").unwrap();
-    let notes = format!("file://{}", notes.display());
+    let notes = nsh_core::platform::clipboard::file_url(&notes.display().to_string());
 
     let mut app = start(&[&root]);
     app.wait_for("label:RatingBuster").unwrap();
