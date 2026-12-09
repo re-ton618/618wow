@@ -37,13 +37,13 @@ struct Entry<'a> {
 }
 
 /// `addons` of `flavor`, in their order, as pretty JSON.
-pub(crate) fn json(flavor: Flavor, addons: &[Addon]) -> String {
+pub(crate) fn json<'a>(flavor: Flavor, addons: impl IntoIterator<Item = &'a Addon>) -> String {
     let list = List {
         format: FORMAT,
         version: VERSION,
         flavor,
         addons: addons
-            .iter()
+            .into_iter()
             .map(|addon| Entry {
                 name: &addon.name,
                 folder: &addon.id,

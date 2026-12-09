@@ -368,3 +368,44 @@ fn a_column_title_sorts_the_list_and_the_sort_is_kept() {
     app.wait_for("label:RatingBuster").unwrap();
     app.wait_for("id:sort-latest >> text:▴").unwrap();
 }
+
+#[test]
+fn the_checked_addons_alone_are_saved_as_a_list() {
+    let (dir, root) = install();
+    let file = dir.path().join("some.json");
+    let mut app = start(&[&root]);
+    app.wait_for("label:RatingBuster").unwrap();
+    app.on_pick_save_path(Some(file.clone())).unwrap();
+    app.press("id:export-menu").unwrap();
+    app.press("Choose addons…").unwrap();
+    app.wait_for("id:export-RatingBuster").unwrap();
+    assert!(!app.screen().enabled("id:export-save").unwrap());
+
+    app.press("id:export-RatingBuster").unwrap();
+    // A filter hides rows; what it hides stays checked.
+    app.type_text("id:export-filter", "auction").unwrap();
+    app.wait_for_gone("id:export-RatingBuster", nsh_testing::WAIT)
+        .unwrap();
+    app.press("id:export-AuctionDB").unwrap();
+    app.wait_for("id:export >> text:2 of 4 checked").unwrap();
+    app.press("id:export-save").unwrap();
+    app.wait_for("id:said >> text:2 addons saved.").unwrap();
+
+    let listed = crate::wow::read_list(&fs::read_to_string(&file).unwrap()).unwrap();
+    let folders: Vec<&str> = listed.iter().map(|addon| addon.folder.as_str()).collect();
+    assert_eq!(folders, ["AuctionDB", "RatingBuster"]);
+}
+
+#[test]
+fn a_row_s_menu_copies_that_addon_alone_as_a_list() {
+    let (_dir, root) = install();
+    let mut app = start(&[&root]);
+    app.wait_for("label:Plain Addon").unwrap();
+    app.right_click("label:Plain Addon").unwrap();
+    app.press("Copy as list").unwrap();
+    app.wait_for("id:said >> text:1 addon copied.").unwrap();
+    let copied = app.screen().clipboard().unwrap().to_owned();
+    let listed = crate::wow::read_list(&copied).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].folder, "Plain");
+}

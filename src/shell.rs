@@ -19,6 +19,7 @@ mod addons;
 mod backups;
 mod detail;
 mod everything_bar;
+mod export;
 mod install;
 mod parts;
 mod settings;

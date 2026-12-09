@@ -1555,30 +1555,57 @@ impl Store {
 
     // ----- the list ----------------------------------------------------
 
-    /// Puts the addon list on the clipboard.
-    pub(crate) fn copy_list(self) {
-        let Some(install) = self.install.get_untracked() else {
+    /// The install shown, and its addon list as JSON: every addon, or the
+    /// ones of `only`; and how many it names.
+    fn list_of(self, only: Option<&BTreeSet<String>>) -> Option<(Install, String, usize)> {
+        let install = self.install.get_untracked()?;
+        let (list, count) = self.addons.with_untracked(|addons| {
+            let listed = || {
+                addons
+                    .iter()
+                    .filter(|addon| only.is_none_or(|only| only.contains(&addon.id)))
+            };
+            (wow::json(install.flavor, listed()), listed().count())
+        });
+        Some((install, list, count))
+    }
+
+    /// What the strip says once the list of `count` addons was `done`
+    /// (`copied`, `saved`): of them all, or of `only`.
+    fn listed_said(only: bool, done: &str, count: usize) -> String {
+        if only {
+            format!("{} {done}.", counted(count, "addon"))
+        } else {
+            format!("Addon list {done}.")
+        }
+    }
+
+    /// Puts the addon list on the clipboard: every addon, or the ones of
+    /// `only`.
+    pub(crate) fn copy_list(self, only: Option<&BTreeSet<String>>) {
+        let Some((_, list, count)) = self.list_of(only) else {
             return;
         };
-        let list = wow::json(install.flavor, &self.addons.get_untracked());
+        let said = Self::listed_said(only.is_some(), "copied", count);
         let written = set_clipboard(list);
         self.owner.run(|| {
             spawn(async move {
                 if written.await == ClipboardWrite::Failed {
                     self.say(Voice::Failed, "The clipboard refused the list.");
                 } else {
-                    self.say(Voice::Passed, "Addon list copied.");
+                    self.say(Voice::Passed, said);
                 }
             });
         });
     }
 
-    /// Saves the addon list where the user chooses.
-    pub(crate) fn save_list(self) {
-        let Some(install) = self.install.get_untracked() else {
+    /// Saves the addon list where the user chooses: every addon, or the
+    /// ones of `only`.
+    pub(crate) fn save_list(self, only: Option<&BTreeSet<String>>) {
+        let Some((install, list, count)) = self.list_of(only) else {
             return;
         };
-        let list = wow::json(install.flavor, &self.addons.get_untracked());
+        let said = Self::listed_said(only.is_some(), "saved", count);
         let name = format!(
             "618wow-{}-addons.json",
             install.flavor.dir().replace('_', "")
@@ -1590,7 +1617,7 @@ impl Store {
                     Ok(Some(path)) => self.job(
                         move || std::fs::write(path, list),
                         move |written| match written {
-                            Ok(()) => self.say(Voice::Passed, "Addon list saved."),
+                            Ok(()) => self.say(Voice::Passed, said),
                             Err(error) => {
                                 self.say(
                                     Voice::Failed,

@@ -16,7 +16,7 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::{backups, install, settings};
+use super::{backups, export, install, settings};
 use crate::{
     store::Store,
     theme::{self, Role},
@@ -53,6 +53,7 @@ enum Panel {
     Settings,
     Add,
     Backups,
+    Export,
 }
 
 /// The bar. `search` is its field, which the keyboard focuses.
@@ -107,7 +108,11 @@ pub(super) fn bar(store: Store, search: ElementRef) -> impl IntoElement {
         .flex_none()
         .flex_row()
         .style_when(move || !has_install.get(), |style| style.hidden())
-        .child(export_cell(store, move || open.set(Some(Panel::Backups))))
+        .child(export_cell(
+            store,
+            move || open.set(Some(Panel::Export)),
+            move || open.set(Some(Panel::Backups)),
+        ))
         .child(add);
 
     let left = view()
@@ -198,6 +203,7 @@ pub(super) fn bar(store: Store, search: ElementRef) -> impl IntoElement {
                 Panel::Settings => Some(settings::panel(store, &bar_ref, close)),
                 Panel::Add => Some(install::panel(store, &bar_ref, close)),
                 Panel::Backups => Some(backups::panel(store, &bar_ref, close)),
+                Panel::Export => Some(export::panel(store, &bar_ref, close)),
             }
         }))
 }
@@ -322,9 +328,14 @@ fn install_cell(store: Store) -> impl IntoElement {
         .child(add)
 }
 
-/// Export and its menu: the addon list onto the clipboard, or into a file,
+/// Export and its menu: the addon list onto the clipboard, or into a file;
+/// the list of the addons the user checks (`choose` opens their panel);
 /// and the settings backups (`open_backups` opens their panel).
-fn export_cell(store: Store, open_backups: impl Fn() + 'static) -> impl IntoElement {
+fn export_cell(
+    store: Store,
+    choose: impl Fn() + 'static,
+    open_backups: impl Fn() + 'static,
+) -> impl IntoElement {
     let open = signal(false);
     let trigger = menu_cell(|| "Export".to_owned(), open)
         .label("Export the addon list")
@@ -335,10 +346,13 @@ fn export_cell(store: Store, open_backups: impl Fn() + 'static) -> impl IntoElem
                 open.set(*now);
             }
         })
-        .child(ui::menu_row("Copy addon list", move || store.copy_list()))
-        .child(ui::menu_row("Save addon list…", move || {
-            store.save_list()
+        .child(ui::menu_row("Copy addon list", move || {
+            store.copy_list(None)
         }))
+        .child(ui::menu_row("Save addon list…", move || {
+            store.save_list(None)
+        }))
+        .child(ui::menu_row("Choose addons…", choose))
         .child(ui::group_start(ui::menu_row(
             "Settings backups…",
             open_backups,

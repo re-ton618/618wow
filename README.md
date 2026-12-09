@@ -37,9 +37,10 @@
 - Backs up the settings (`WTF`) as timestamped zips in
   `<flavor>/618wow-backups`, and restores one after asking again (Export ›
   *Settings backups…*); restoring backs up the current settings first.
-- Exports the addon list as JSON, to the clipboard or a file, and imports
-  one into another install (Add › *Import a list…* or *Paste a list*): the
-  addons it lacks are installed, each its newest build.
+- Exports the addon list as JSON, to the clipboard or a file: every addon,
+  the ones you check (Export › *Choose addons…*), or one (its menu, *Copy
+  as list*). Imports one into another install (Add › *Import a list…* or
+  *Paste a list*): the addons it lacks are installed, each its newest build.
 - 25 themes, switched live from Settings.
 
 ## Run it

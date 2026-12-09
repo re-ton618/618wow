@@ -2,7 +2,7 @@
 //! update, a tab each, under what the app has to say and the titles of
 //! the list's columns. A row's menu does what the detail region does.
 
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
 use nsh_core::prelude::*;
 
@@ -615,6 +615,10 @@ fn addon_menu(store: Store, shown: Memo<Rc<Vec<usize>>>, row: usize) -> Vec<Menu
     actions.push(ui::menu_row(
         "Open folder",
         about(|store, id| store.open_folder(id)),
+    ));
+    actions.push(ui::menu_row(
+        "Copy as list",
+        about(|store, id| store.copy_list(Some(&BTreeSet::from([id.to_owned()])))),
     ));
     actions.push(if ignored {
         ui::menu_row(
