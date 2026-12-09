@@ -7,6 +7,10 @@
   "root": "App",
   "appearance": "dark",
   "schemes": ["curseforge", "wago-app"],
+  "updater": {
+    "github": "re-ton618/618wow",
+    "publicKey": "DcWGGOnGK4ObRm9E0DnMvuckY4eI9Bt/gU4xea003qk="
+  },
   "window": {
     "restoreBounds": true
   }

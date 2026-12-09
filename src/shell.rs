@@ -73,6 +73,7 @@ pub(crate) fn shell() -> impl IntoElement {
     });
     let main = current_window();
     on_reopen(move || main.focus());
+    store.check_app_update(true);
     let search = element_ref();
     // While files are dragged over the window: it is framed in the accent.
     let dragging = signal(false);

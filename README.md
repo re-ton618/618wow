@@ -46,8 +46,15 @@
   as list*). Imports one into another install (Add › *Import a list…* or
   *Paste a list*): the addons it lacks are installed, each its newest build.
 - 25 themes, switched live from Settings.
+- Updates itself: a newer 618wow is offered when it starts, and from
+  Settings › *Check for updates*.
 
-## Run it
+## Install it
+
+On Windows, download `618wow-setup.exe` (or the portable zip) from the
+[latest release](https://github.com/re-ton618/618wow/releases/latest).
+
+## Run it from source
 
 You need **Rust 1.97** or newer and **GTK 4** (on Linux).
 
@@ -110,3 +117,13 @@ cargo test     # the TOC reader, grouping, fingerprints, sites, installer, backu
 The UI follows the 618 style: everything is a block, a color is always a
 theme role, a size is a named constant, and messages are strips, never
 dialogs.
+
+### Releasing
+
+1. Raise `version` in `nsh.json` and `Cargo.toml` alike, and write
+   `RELEASE_NOTES.txt`.
+2. Commit, then `git tag v<version> && git push origin main v<version>`.
+
+`.github/workflows/release.yml` builds the Windows installer and portable
+zip, signs the update manifest (`latest.json`) with the `NSH_UPDATE_KEY`
+secret (the key of `nsh.json`'s `publicKey`), and publishes the release.

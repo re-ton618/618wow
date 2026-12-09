@@ -20,6 +20,7 @@ use nsh_core::{
     element::Owner,
     file_dialog::{FileFilter, OpenDialog, SaveDialog},
     prelude::*,
+    runtime::{UpdatePromptOptions, prompt_for_update},
 };
 use serde::{Deserialize, Serialize};
 
@@ -1896,6 +1897,20 @@ impl Store {
             }
         });
         self.scan();
+    }
+
+    // ----- the app's own updates -------------------------------------
+
+    /// Asks the app's GitHub Releases for a newer 618wow (`nsh.json`'s
+    /// `"updater"`) and offers it in NSH's prompt. `quiet`: the check at
+    /// launch, which shows nothing unless there is one. A build `nsh
+    /// package` did not make (`cargo run`, tests) has nothing to check.
+    pub(crate) fn check_app_update(self, quiet: bool) {
+        self.owner.run(|| {
+            spawn(prompt_for_update(
+                UpdatePromptOptions::default().quiet(quiet),
+            ));
+        });
     }
 
     // ----- settings ----------------------------------------------------

@@ -1,14 +1,19 @@
-# Builds the Windows release: the installer (`618wow-<version>-setup.exe`)
-# and a portable zip (`618wow-<version>-windows-x64.zip`).
+# Builds 618wow for Windows and publishes it as a GitHub Release when a
+# version tag is pushed, as 618player does:
 #
-# - A tag `v<version>` (matching nsh.json's "version") makes a draft GitHub
-#   Release with both attached; publish it from the Releases page.
-# - Run by hand (Actions › Release › Run workflow), it only builds: the
-#   files are the run's artifacts.
+#   1. set "version" in nsh.json and Cargo.toml, write RELEASE_NOTES.txt
+#   2. commit, then: git tag v1.0.1 && git push origin main v1.0.1
 #
-# Signing is on once the repository has the secrets WINDOWS_CERT_PFX (the
-# .pfx, base64) and WINDOWS_CERT_PASSWORD; without them the files are
-# unsigned and SmartScreen warns about an unknown publisher.
+# The release holds the Windows installer, the portable zip (also what
+# installed apps update from), and latest.json signed with the update key,
+# which the app checks at launch and from Settings (nsh.json "updater").
+#
+# Run it by hand (Actions > Release > Run workflow) to try the whole build
+# without releasing: what it would publish is attached to the run instead.
+#
+# Needs the repository secret:
+#   NSH_UPDATE_KEY  the contents of the `update.secret` that `nsh keygen`
+#                   made for nsh.json's "publicKey"
 
 name: Release
 
@@ -21,43 +26,67 @@ permissions:
   contents: write
 
 env:
-  # The NSH the app is built with: keep it with nsh-core's version in
+  # The nsh CLI that packages the app: keep it with nsh-core's version in
   # Cargo.toml.
   NSH_VERSION: v0.8.1
   CARGO_TERM_COLOR: always
+  # The release profile. The workspace nsh builds the app in (.nsh/rust)
+  # does not see Cargo.toml's [profile.release], so cargo is told here: the
+  # whole program optimized as one unit, and no symbols, for a smaller exe.
+  CARGO_PROFILE_RELEASE_LTO: fat
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+
+defaults:
+  run:
+    shell: pwsh
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    env:
-      SIGN: ${{ secrets.WINDOWS_CERT_PFX != '' }}
+  # The version every other job names its files by, checked against the tag
+  # and against Cargo.toml's, which Settings shows.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      tag: ${{ steps.read.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            .nsh/rust -> target
-
-      - name: Version
-        id: version
-        shell: pwsh
+      - name: Read the version
+        id: read
         run: |
           $version = (Get-Content nsh.json -Raw | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
-            throw "The tag $env:GITHUB_REF_NAME is not v$version, nsh.json's version."
+          if ("${{ github.event_name }}" -eq "push" -and "v$version" -ne "${{ github.ref_name }}") {
+            throw "The tag ${{ github.ref_name }} does not match nsh.json's version $version"
           }
+          if (-not (Select-String -Path Cargo.toml -Pattern "^version = `"$([regex]::Escape($version))`"" -Quiet)) {
+            throw "Cargo.toml's version is not nsh.json's $version"
+          }
+          if (-not (Test-Path RELEASE_NOTES.txt)) { throw "RELEASE_NOTES.txt is missing" }
           "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
 
-      - name: Install NSH and Inno Setup
-        shell: pwsh
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install nsh
         run: |
           irm https://nsh.dev/install.ps1 | iex
           "$env:LOCALAPPDATA\nsh\bin" >> $env:GITHUB_PATH
-          choco install innosetup -y --no-progress
+
+      - name: Install Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
 
       - name: Test
         run: cargo test --locked
@@ -65,52 +94,102 @@ jobs:
       - name: Package
         run: nsh package --target windows
 
-      - name: Sign
-        if: env.SIGN == 'true'
-        shell: pwsh
-        env:
-          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+      - name: Gather
         run: |
-          $pfx = Join-Path $env:RUNNER_TEMP 'cert.pfx'
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
-            Sort-Object FullName -Descending | Select-Object -First 1
-          function Sign($file) {
-            & $signtool.FullName sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
-              /f $pfx /p $env:WINDOWS_CERT_PASSWORD $file
-            if ($LASTEXITCODE) { throw "signtool could not sign $file" }
-          }
-          try {
-            # The app first, so the installer is built again around the
-            # signed one; then the installer.
-            Sign '.nsh\out\618wow\618wow.exe'
-            & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q '.nsh\out\618wow.iss'
-            if ($LASTEXITCODE) { throw 'Inno Setup could not build the installer' }
-            Sign '.nsh\out\618wow-setup.exe'
-          } finally {
-            Remove-Item $pfx
-          }
-
-      - name: Collect
-        shell: pwsh
-        run: |
-          $version = '${{ steps.version.outputs.version }}'
-          New-Item dist -ItemType Directory | Out-Null
-          Copy-Item '.nsh\out\618wow-setup.exe' "dist\618wow-$version-setup.exe"
-          Compress-Archive -Path '.nsh\out\618wow' -DestinationPath "dist\618wow-$version-windows-x64.zip"
+          $version = "${{ needs.version.outputs.version }}"
+          $out = ".nsh\out"
+          $archive = "$out\618wow-$version-windows-x86_64.zip"
+          if (-not (Test-Path $archive)) { throw "nsh package wrote no $archive" }
+          # Inno Setup's output, wherever nsh had it written.
+          $setup = Get-ChildItem $out -Recurse -Filter "618wow-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "nsh package wrote no installer: is Inno Setup installed?" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $archive, $setup.FullName dist
           Get-ChildItem dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: 618wow-${{ steps.version.outputs.version }}-windows
-          path: dist/*
+          name: windows
+          path: dist
 
-      - name: Draft the release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
+  publish:
+    needs: [version, windows]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          "$env:LOCALAPPDATA\nsh\bin" >> $env:GITHUB_PATH
+
+      - uses: actions/download-artifact@v4
         with:
-          name: 618wow ${{ steps.version.outputs.version }}
-          draft: true
-          generate_release_notes: true
-          files: dist/*
+          path: built
+          merge-multiple: true
+
+      - name: Write the update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NSH_UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY }}
+        run: |
+          $version = "${{ needs.version.outputs.version }}"
+          $tag = "${{ needs.version.outputs.tag }}"
+          $base = "https://github.com/${{ github.repository }}/releases/download/$tag/"
+          $archive = "built\618wow-$version-windows-x86_64.zip"
+          if (-not (Test-Path $archive)) { throw "No $archive" }
+          New-Item -ItemType Directory -Force dist, previous | Out-Null
+
+          # The last release's archive: apps running it download a small
+          # patch instead of the whole app.
+          gh release download --repo "${{ github.repository }}" --pattern "*-windows-x86_64.zip" --dir previous
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "No earlier release: no patch this time."
+            $global:LASTEXITCODE = 0
+          }
+          $previous = Get-ChildItem previous -File | ForEach-Object { "--previous"; $_.FullName }
+
+          if (-not $env:NSH_UPDATE_KEY) { throw "The NSH_UPDATE_KEY secret is not set" }
+          $key = Join-Path $env:RUNNER_TEMP update.secret
+          Set-Content -Path $key -Value $env:NSH_UPDATE_KEY.Trim() -NoNewline -Encoding ascii
+          try {
+            nsh update-manifest $archive --key $key --notes RELEASE_NOTES.txt `
+              --base-url $base @previous -o dist
+            if ($LASTEXITCODE -ne 0) { throw "nsh update-manifest failed" }
+          } finally {
+            Remove-Item $key -Force
+          }
+          Copy-Item built\* dist
+          Get-ChildItem dist
+
+      - name: Keep what a release would hold (a run by hand)
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: 618wow-${{ needs.version.outputs.version }}
+          path: dist
+
+      - name: Publish the release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @"
+          $(Get-Content RELEASE_NOTES.txt -Raw)
+
+          ## Download
+
+          ### Windows (10 1809+, 64-bit)
+
+          - **618wow-setup.exe**: installs for your user (no admin needed) and adds a Start menu entry.
+          - **618wow-${{ needs.version.outputs.version }}-windows-x86_64.zip**: portable; unzip anywhere you can write to and run ``618wow.exe``.
+
+          The app is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC": choose **More info**, then **Run anyway**.
+
+          Every version checks for a newer one when it starts, and in Settings > Version.
+          "@
+          $notes | Set-Content release-body.md -Encoding utf8
+          gh release create "${{ github.ref_name }}" (Get-ChildItem dist).FullName `
+            --repo "${{ github.repository }}" `
+            --title "618wow ${{ needs.version.outputs.version }}" `
+            --notes-file release-body.md
