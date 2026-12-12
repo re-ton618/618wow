@@ -19,7 +19,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::wow::{self, Addon, Flavor, Installed, Sources, Tracked};
+use crate::wow::{self, Addon, Flavor, Installed, Sources, Toc, Tracked};
 
 pub(crate) use http::download;
 
@@ -27,7 +27,7 @@ pub(crate) use http::download;
 const GITHUB_AT_ONCE: usize = 6;
 
 /// A site addons are updated from.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SourceKind {
     Tukui,
@@ -52,6 +52,17 @@ impl SourceKind {
             Self::Tukui => "Tukui",
             Self::CurseForge => "CurseForge",
             Self::WowInterface => "WoWInterface",
+            Self::GitHub => "GitHub",
+            Self::Wago => "Wago",
+        }
+    }
+
+    /// Its name where room is short.
+    pub(crate) const fn short(self) -> &'static str {
+        match self {
+            Self::Tukui => "Tukui",
+            Self::CurseForge => "Curse",
+            Self::WowInterface => "WoWI",
             Self::GitHub => "GitHub",
             Self::Wago => "Wago",
         }
@@ -176,36 +187,61 @@ pub(crate) enum Check {
 /// that says why there is none.
 pub(crate) type Found = Result<Latest, Check>;
 
-/// The user's keys to the sites that want one.
+/// The user's keys to the sites that want one, and the sites they turned
+/// off: never asked about their addons.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) struct Keys {
     pub curseforge: String,
     pub github: String,
     pub wago: String,
+    /// Sorted, each once.
+    pub off: Vec<SourceKind>,
+}
+
+impl Keys {
+    /// Whether the site `kind` is left on.
+    pub(crate) fn on(&self, kind: SourceKind) -> bool {
+        !self.off.contains(&kind)
+    }
+}
+
+/// Whether `sources` names the addon on the site `kind`.
+fn names(sources: &Sources, kind: SourceKind) -> bool {
+    match kind {
+        SourceKind::Tukui => sources.tukui.is_some(),
+        SourceKind::CurseForge => sources.curse.is_some(),
+        SourceKind::WowInterface => sources.wowi.is_some(),
+        SourceKind::GitHub => sources.github.is_some(),
+        SourceKind::Wago => sources.wago.is_some(),
+    }
 }
 
 /// The sites `sources` names that can be asked with `keys`, in the order
 /// of [`SourceKind::ALL`]: Tukui, CurseForge (with a key), Wago (with a
-/// key), WoWInterface and GitHub.
+/// key), WoWInterface and GitHub; the ones turned off left out.
 pub(crate) fn usable(sources: &Sources, keys: &Keys) -> Vec<SourceKind> {
     SourceKind::ALL
         .into_iter()
-        .filter(|kind| match kind {
-            SourceKind::Tukui => sources.tukui.is_some(),
-            SourceKind::CurseForge => sources.curse.is_some() && !keys.curseforge.is_empty(),
-            SourceKind::WowInterface => sources.wowi.is_some(),
-            SourceKind::GitHub => sources.github.is_some(),
-            SourceKind::Wago => sources.wago.is_some() && !keys.wago.is_empty(),
+        .filter(|kind| {
+            names(sources, *kind)
+                && keys.on(*kind)
+                && match kind {
+                    SourceKind::CurseForge => !keys.curseforge.is_empty(),
+                    SourceKind::Wago => !keys.wago.is_empty(),
+                    _ => true,
+                }
         })
         .collect()
 }
 
-/// Why no site of `sources` can be asked.
-pub(crate) fn no_source(sources: &Sources) -> String {
-    if sources.curse.is_some() {
+/// Why no site of `sources` can be asked with `keys`.
+pub(crate) fn no_source(sources: &Sources, keys: &Keys) -> String {
+    if sources.curse.is_some() && keys.on(SourceKind::CurseForge) {
         "Needs a CurseForge API key (Settings).".to_owned()
-    } else if sources.wago.is_some() {
+    } else if sources.wago.is_some() && keys.on(SourceKind::Wago) {
         "Needs a Wago API key (Settings).".to_owned()
+    } else if SourceKind::ALL.iter().any(|kind| names(sources, *kind)) {
+        "Its sites are turned off (Settings).".to_owned()
     } else {
         "No known source.".to_owned()
     }
@@ -225,7 +261,7 @@ pub(crate) fn pick(
         .filter(|kind| usable.contains(kind))
         .or_else(|| installed.filter(|kind| usable.contains(kind)))
         .or_else(|| usable.first().copied())
-        .ok_or_else(|| no_source(sources))
+        .ok_or_else(|| no_source(sources, keys))
 }
 
 /// The site `addon` is updated from: the one the user chose, else the one
@@ -302,7 +338,7 @@ pub(crate) fn identify(
     keys: &Keys,
     skip: &BTreeSet<String>,
 ) -> Result<Vec<(String, Tracked)>, String> {
-    if keys.curseforge.is_empty() {
+    if keys.curseforge.is_empty() || !keys.on(SourceKind::CurseForge) {
         return Ok(Vec::new());
     }
     let candidates: Vec<(&Addon, u32)> = addons
@@ -511,6 +547,7 @@ pub(crate) fn check(
             .collect()
     });
 
+    let found = retried(found, tracked, flavor, keys, channel);
     checks.extend(found.into_iter().map(|(addon, found)| {
         let check = match found {
             Ok(latest) => decide(addon, tracked.get(&addon.id), latest),
@@ -519,6 +556,184 @@ pub(crate) fn check(
         (addon.id.clone(), check)
     }));
     checks
+}
+
+/// Whether a site's answer offers nothing to install: no build, or one
+/// its author keeps off other apps.
+fn offers_nothing(found: &Found) -> bool {
+    match found {
+        Ok(latest) => latest.download_url.is_none(),
+        Err(_) => true,
+    }
+}
+
+/// The sites to ask about `addon` when its own offers nothing: the other
+/// usable ones, in order; none where the user chose its site.
+fn elsewhere(addon: &Addon, held: Option<&Tracked>, keys: &Keys) -> Vec<SourceKind> {
+    let Ok(asked) = source_of(addon, held, keys) else {
+        return Vec::new();
+    };
+    if held.and_then(|held| held.source) == Some(asked) {
+        return Vec::new();
+    }
+    usable(&addon.sources, keys)
+        .into_iter()
+        .filter(|kind| *kind != asked)
+        .collect()
+}
+
+/// `found`, each answer that offers nothing replaced by the first build
+/// to install of the addon's other sites ([`elsewhere`]), asked in turn;
+/// kept where none has one.
+fn retried<'a>(
+    mut found: Vec<(&'a Addon, Found)>,
+    tracked: &BTreeMap<String, Tracked>,
+    flavor: Flavor,
+    keys: &Keys,
+    channel: Channel,
+) -> Vec<(&'a Addon, Found)> {
+    let asks: Vec<(usize, Vec<SourceKind>, Channel)> = found
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, answer))| offers_nothing(answer))
+        .filter_map(|(at, (addon, _))| {
+            let held = tracked.get(&addon.id);
+            let others = elsewhere(addon, held, keys);
+            let channel = held.and_then(|held| held.channel).unwrap_or(channel);
+            (!others.is_empty()).then_some((at, others, channel))
+        })
+        .collect();
+    for chunk in asks.chunks(GITHUB_AT_ONCE) {
+        let answers: Vec<(usize, Option<Latest>)> = std::thread::scope(|scope| {
+            let asking: Vec<_> = chunk
+                .iter()
+                .map(|(at, others, channel)| {
+                    let addon: &Addon = found[*at].0;
+                    let asking = scope.spawn(move || {
+                        others.iter().find_map(|kind| {
+                            newest(*kind, &addon.sources, flavor, keys, *channel)
+                                .ok()
+                                .filter(|latest| latest.download_url.is_some())
+                        })
+                    });
+                    (*at, asking)
+                })
+                .collect();
+            asking
+                .into_iter()
+                .map(|(at, asking)| (at, asking.join().ok().flatten()))
+                .collect()
+        });
+        for (at, latest) in answers {
+            if let Some(latest) = latest {
+                found[at].1 = Ok(latest);
+            }
+        }
+    }
+    found
+}
+
+/// Looks for the addons none of whose sites can be asked (CurseForge or
+/// Wago without a key, or turned off) on the sites that want no key:
+/// WoWInterface for a file of their folders built for `flavor`, then
+/// GitHub for a repository whose TOC file names one of their ids and that
+/// has a release for `flavor`. Each addon is looked for once, as what is
+/// kept about it says, unless a site could not be asked. What to keep
+/// about each one looked for, by addon id.
+pub(crate) fn discover(
+    addons: &[Addon],
+    tracked: &BTreeMap<String, Tracked>,
+    flavor: Flavor,
+    keys: &Keys,
+    channel: Channel,
+) -> Vec<(String, Tracked)> {
+    let wanted: Vec<&Addon> = addons
+        .iter()
+        .filter(|addon| {
+            let held = tracked.get(&addon.id);
+            let ids = &addon.sources;
+            !held.is_some_and(|held| held.ignored || held.searched)
+                && (ids.curse.is_some() || ids.wago.is_some() || ids.wowi.is_some())
+                && source_of(addon, held, keys).is_err()
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let mut found: BTreeMap<&str, Sources> = BTreeMap::new();
+    // The addons a site that could not be asked may still know.
+    let mut unsure: BTreeSet<&str> = BTreeSet::new();
+    if keys.on(SourceKind::WowInterface) {
+        match wowinterface::list() {
+            Ok(listed) => {
+                for addon in &wanted {
+                    if let Some(id) = wowinterface::by_folders(&listed, &addon.folders, flavor) {
+                        found.entry(&addon.id).or_default().wowi = Some(id);
+                    }
+                }
+            }
+            Err(why) => {
+                log::warn!("618wow: unable to read WoWInterface's list: {why}");
+                unsure.extend(wanted.iter().map(|addon| addon.id.as_str()));
+            }
+        }
+    }
+    if keys.on(SourceKind::GitHub) {
+        let rest: Vec<&Addon> = wanted
+            .iter()
+            .copied()
+            .filter(|addon| !found.contains_key(addon.id.as_str()))
+            .collect();
+        for (at, addon) in rest.iter().enumerate() {
+            let ours = &addon.sources;
+            let same = |toc: &Toc| {
+                (ours.curse.is_some() && toc.curse == ours.curse)
+                    || (ours.wago.is_some() && toc.wago == ours.wago)
+                    || (ours.wowi.is_some() && toc.wowi == ours.wowi)
+            };
+            let channel = tracked
+                .get(&addon.id)
+                .and_then(|held| held.channel)
+                .unwrap_or(channel);
+            let repo = github::find(&addon.id, flavor, &keys.github, same).and_then(|repo| {
+                let Some(repo) = repo else {
+                    return Ok(None);
+                };
+                match github::latest(&repo, flavor, &keys.github, channel) {
+                    Ok(_) => Ok(Some(repo)),
+                    Err(Check::Failed(why)) => Err(why),
+                    Err(_) => Ok(None),
+                }
+            });
+            match repo {
+                Ok(Some(repo)) => found.entry(&addon.id).or_default().github = Some(repo),
+                Ok(None) => {}
+                Err(why) => {
+                    log::warn!("618wow: unable to search GitHub: {why}");
+                    unsure.extend(rest[at..].iter().map(|addon| addon.id.as_str()));
+                    break;
+                }
+            }
+        }
+    }
+    wanted
+        .into_iter()
+        .filter_map(|addon| {
+            let sources = found.remove(addon.id.as_str());
+            if sources.is_none() && unsure.contains(addon.id.as_str()) {
+                return None;
+            }
+            let mut entry = tracked.get(&addon.id).cloned().unwrap_or_default();
+            if entry.folders.is_empty() {
+                entry.folders.clone_from(&addon.folders);
+            }
+            if let Some(sources) = sources {
+                entry.sources = sources.or(entry.sources);
+            }
+            entry.searched = true;
+            Some((addon.id.clone(), entry))
+        })
+        .collect()
 }
 
 /// What a link to an addon's page leads to: its id on that site, and its

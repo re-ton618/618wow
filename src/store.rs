@@ -380,6 +380,7 @@ impl Store {
                 curseforge: settings.curseforge_key,
                 github: settings.github_token,
                 wago: settings.wago_key,
+                off: settings.sites_off,
             }),
             channel: signal(settings.channel),
             sort: signal(settings.sort),
@@ -974,26 +975,42 @@ impl Store {
                             .ok()
                     })
                     .flatten();
-                let checks = match found.as_deref() {
+                let (addons, tracked) = match found.as_deref() {
                     Some(found) if !found.is_empty() => {
                         let (addons, tracked) = source::adopted(&addons, &tracked, found);
-                        source::check(&addons, &tracked, install.flavor, &keys, channel)
+                        (Arc::new(addons), Arc::new(tracked))
                     }
-                    _ => source::check(&addons, &tracked, install.flavor, &keys, channel),
+                    _ => (addons, tracked),
                 };
-                (found, checks)
+                let discovered =
+                    source::discover(&addons, &tracked, install.flavor, &keys, channel);
+                let checks = if discovered.is_empty() {
+                    source::check(&addons, &tracked, install.flavor, &keys, channel)
+                } else {
+                    let (addons, tracked) = source::adopted(&addons, &tracked, &discovered);
+                    source::check(&addons, &tracked, install.flavor, &keys, channel)
+                };
+                (found, discovered, checks)
             },
-            move |(found, checks)| {
+            move |(found, discovered, checks)| {
                 self.checking.set(false);
                 let recognised = found.as_ref().map_or(0, Vec::len);
-                if let Some(found) = found.as_ref().filter(|found| !found.is_empty()) {
-                    storage::update_tracked(&key, |held| held.extend(found.iter().cloned()));
+                let elsewhere = discovered
+                    .iter()
+                    .filter(|(_, entry)| {
+                        entry.sources.github.is_some() || entry.sources.wowi.is_some()
+                    })
+                    .count();
+                let mut taken: Vec<(String, Tracked)> = found.clone().unwrap_or_default();
+                taken.extend(discovered);
+                if !taken.is_empty() {
+                    storage::update_tracked(&key, |held| held.extend(taken.iter().cloned()));
                 }
                 if self.install_key().as_deref() != Some(&key) {
                     return;
                 }
-                if let Some(found) = &found {
-                    self.take_in(&key, found);
+                if found.is_some() || !taken.is_empty() {
+                    self.take_in(&key, &taken);
                 }
                 let updates = checks
                     .iter()
@@ -1018,6 +1035,14 @@ impl Store {
                     self.say(
                         Voice::Passed,
                         format!("Recognised {} on CurseForge.", counted(recognised, "addon")),
+                    );
+                } else if elsewhere > 0 {
+                    self.say(
+                        Voice::Passed,
+                        format!(
+                            "Found {} on GitHub or WoWInterface.",
+                            counted(elsewhere, "addon")
+                        ),
                     );
                 } else if !updates && failed.is_empty() && fine {
                     self.say(Voice::Passed, "Everything is up to date.");
@@ -2050,10 +2075,14 @@ impl Store {
 
     /// Keeps the user's keys to the sites, and checks again with them.
     pub(crate) fn set_keys(self, keys: Keys) {
+        let mut off = keys.off;
+        off.sort();
+        off.dedup();
         let keys = Keys {
             curseforge: keys.curseforge.trim().to_owned(),
             github: keys.github.trim().to_owned(),
             wago: keys.wago.trim().to_owned(),
+            off,
         };
         if self.keys.with_untracked(|held| *held == keys) {
             return;
@@ -2062,9 +2091,21 @@ impl Store {
             settings.curseforge_key.clone_from(&keys.curseforge);
             settings.github_token.clone_from(&keys.github);
             settings.wago_key.clone_from(&keys.wago);
+            settings.sites_off.clone_from(&keys.off);
         });
         self.keys.set(keys);
         self.check();
+    }
+
+    /// Turns the site `kind` on or off for checks and updates, and checks
+    /// again.
+    pub(crate) fn set_site(self, kind: SourceKind, on: bool) {
+        let mut keys = self.keys.get_untracked();
+        keys.off.retain(|off| *off != kind);
+        if !on {
+            keys.off.push(kind);
+        }
+        self.set_keys(keys);
     }
 }
 

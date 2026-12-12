@@ -141,5 +141,5 @@ pub(crate) fn install_id(
         };
         first_why.get_or_insert(why);
     }
-    Err(first_why.unwrap_or_else(|| source::no_source(sources)))
+    Err(first_why.unwrap_or_else(|| source::no_source(sources, keys)))
 }

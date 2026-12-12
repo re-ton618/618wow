@@ -23,6 +23,9 @@ pub(crate) struct Tracked {
     pub channel: Option<Channel>,
     /// The site it is updated from, where the user chose one.
     pub source: Option<SourceKind>,
+    /// Looked for on the sites that want no key, since none of its own
+    /// could be asked: not looked for again.
+    pub searched: bool,
 }
 
 impl Tracked {
@@ -33,6 +36,7 @@ impl Tracked {
             && self.sources == Sources::default()
             && self.channel.is_none()
             && self.source.is_none()
+            && !self.searched
     }
 }
 

@@ -62,6 +62,20 @@ pub(crate) fn get<T: DeserializeOwned>(url: &str, headers: &[(&str, &str)]) -> R
         .read_json()?)
 }
 
+/// `GET url` with `headers`, its answer as text.
+pub(crate) fn text(url: &str, headers: &[(&str, &str)]) -> Result<String, Failure> {
+    let mut request = AGENT.get(url);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let mut response = request.call()?;
+    Ok(response
+        .body_mut()
+        .with_config()
+        .limit(MOST_JSON)
+        .read_to_string()?)
+}
+
 /// `POST url` with `headers` and `body` as JSON, its JSON answer read as
 /// `T`.
 pub(crate) fn post<T: DeserializeOwned>(

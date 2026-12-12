@@ -17,6 +17,6 @@ pub(crate) use flavor::Flavor;
 pub(crate) use install::{Install, find_roots, installs, root_of};
 pub(crate) use list::{json, read_list, safe_sources};
 pub(crate) use scan::{Addon, Sources, group, main_of, scan};
-pub(crate) use toc::{Toc, github_repo};
+pub(crate) use toc::{Toc, github_repo, parse as read_toc};
 pub(crate) use track::{Installed, Tracked};
 pub(crate) use version::same;

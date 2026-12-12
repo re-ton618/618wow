@@ -1,12 +1,13 @@
 //! The Settings panel, which the Everything Bar's gear opens: the theme,
-//! the default release channel, the user's keys to the sites that want
-//! one, and the app's version with its update check.
+//! the default release channel, the sites addons are checked on, the
+//! user's keys to the sites that want one, and the app's version with its
+//! update check.
 
 use nsh_base::SelectItem;
-use nsh_core::prelude::*;
+use nsh_core::{Checked, prelude::*};
 
 use crate::{
-    source::{Channel, Keys},
+    source::{Channel, Keys, SourceKind},
     store::Store,
     theme::{self, ActiveTheme},
     ui::{self, Tone},
@@ -29,6 +30,7 @@ pub(super) fn panel(
         .flex_col()
         .child(theme_row(store.theme))
         .child(channel_row(store))
+        .child(sites_row(store))
         .child(key_row(
             store,
             "CurseForge",
@@ -91,6 +93,47 @@ fn channel_row(store: Store) -> View {
         .border_t_1()
         .border_color(theme::BORDER)
         .child(picker)
+}
+
+/// The sites addons are checked and updated on, a cell each that turns
+/// one on or off.
+fn sites_row(store: Store) -> View {
+    SourceKind::ALL.into_iter().fold(
+        ui::label_column_row("Sites")
+            .h(ui::ROW_HEIGHT + ui::EDGE)
+            .border_t_1()
+            .border_color(theme::BORDER),
+        |row, kind| row.child(site_cell(store, kind)),
+    )
+}
+
+/// The site `kind`'s cell of [`sites_row`]: checked while it is on.
+fn site_cell(store: Store, kind: SourceKind) -> View {
+    let on = move || store.keys.with(|keys| keys.on(kind));
+    ui::button(
+        move || {
+            if on() {
+                format!("✓ {}", kind.short())
+            } else {
+                kind.short().to_owned()
+            }
+        },
+        Tone::Normal,
+    )
+    .flex_1()
+    .min_w(px(0.0))
+    .px(px(4.0))
+    .justify_center()
+    .border_l_1()
+    .border_color(theme::BORDER)
+    .role(AccessibilityRole::Checkbox)
+    .accessibility_state(move || AccessibilityState {
+        checked: Some(if on() { Checked::True } else { Checked::False }),
+        ..Default::default()
+    })
+    .label(format!("Check addons on {}", kind.label()))
+    .test_id(&format!("site-{}", kind.id()))
+    .on_press(move || store.set_site(kind, !untracked(on)))
 }
 
 /// A key to a site: its masked field, and the cell that saves it while it

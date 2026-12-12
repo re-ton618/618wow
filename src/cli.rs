@@ -169,6 +169,7 @@ fn run_on(
         curseforge: settings.curseforge_key.clone(),
         github: settings.github_token.clone(),
         wago: settings.wago_key.clone(),
+        off: settings.sites_off.clone(),
     };
     match command {
         "list" => list(&install, &keys, out),
@@ -286,6 +287,11 @@ fn update(
         }
         Ok(_) => {}
         Err(why) => drop(writeln!(err, "warning: {why}")),
+    }
+    let found = source::discover(&addons, &tracked, install.flavor, keys, channel);
+    if !found.is_empty() {
+        storage::update_tracked(&key, |held| held.extend(found.iter().cloned()));
+        (addons, tracked) = source::adopted(&addons, &tracked, &found);
     }
     let checks = source::check(&addons, &tracked, install.flavor, keys, channel);
 
