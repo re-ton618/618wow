@@ -1,4 +1,5 @@
-A new look: Dark Modern is the default theme, and 618wow has its own app icon.
+More addons update without an API key: 618wow finds them on GitHub and WoWInterface.
 
-- Dark Modern, a new theme, is what 618wow opens in unless you have picked another in Settings
-- The 618 logo is now 618wow's app icon
+- Addons that name only CurseForge or Wago are looked for on WoWInterface and GitHub, and updated from there when found (Questie, MerathilisUI and more)
+- When an addon's site has no build to install, its other sites are tried
+- Settings › Sites turns each site on or off for checks and updates
