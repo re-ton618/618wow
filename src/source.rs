@@ -3,6 +3,7 @@
 //! links to addons' pages there. Blocking, plain Rust: the store and the
 //! command line run it off the UI thread.
 
+mod catalogue;
 mod curseforge;
 mod github;
 mod http;
@@ -634,12 +635,16 @@ fn retried<'a>(
 }
 
 /// Looks for the addons none of whose sites can be asked (CurseForge or
-/// Wago without a key, or turned off) on the sites that want no key:
-/// WoWInterface for a file of their folders built for `flavor`, then
-/// GitHub for a repository whose TOC file names one of their ids and that
-/// has a release for `flavor`. Each addon is looked for once, as what is
-/// kept about it says, unless a site could not be asked. What to keep
-/// about each one looked for, by addon id.
+/// Wago without a key, or turned off) on the sites that want no key. First
+/// in the catalogue of the addons on GitHub, for the repository that names
+/// one of their ids and is built for `flavor`: one file read for them all,
+/// so every check looks there again, the catalogue growing by the day.
+/// Then, once an addon, as what is kept about it says (unless a site could
+/// not be asked): on WoWInterface for a file of their folders built for
+/// `flavor`, and by a search of GitHub for a repository whose TOC file
+/// names one of their ids. A repository is taken once it has a release for
+/// `flavor`. What to keep about each one found or searched for, by addon
+/// id.
 pub(crate) fn discover(
     addons: &[Addon],
     tracked: &BTreeMap<String, Tracked>,
@@ -647,23 +652,80 @@ pub(crate) fn discover(
     keys: &Keys,
     channel: Channel,
 ) -> Vec<(String, Tracked)> {
-    let wanted: Vec<&Addon> = addons
+    let stuck: Vec<&Addon> = addons
         .iter()
         .filter(|addon| {
             let held = tracked.get(&addon.id);
             let ids = &addon.sources;
-            !held.is_some_and(|held| held.ignored || held.searched)
+            !held.is_some_and(|held| held.ignored)
                 && (ids.curse.is_some() || ids.wago.is_some() || ids.wowi.is_some())
                 && source_of(addon, held, keys).is_err()
         })
         .collect();
-    if wanted.is_empty() {
+    if stuck.is_empty() {
         return Vec::new();
     }
+    let searched = |addon: &Addon| tracked.get(&addon.id).is_some_and(|held| held.searched);
+    let channel_of = |addon: &Addon| {
+        tracked
+            .get(&addon.id)
+            .and_then(|held| held.channel)
+            .unwrap_or(channel)
+    };
     let mut found: BTreeMap<&str, Sources> = BTreeMap::new();
     // The addons a site that could not be asked may still know.
     let mut unsure: BTreeSet<&str> = BTreeSet::new();
-    if keys.on(SourceKind::WowInterface) {
+    if keys.on(SourceKind::GitHub) {
+        match catalogue::list() {
+            Ok(listed) => {
+                let named: Vec<(&Addon, &str, Channel)> = stuck
+                    .iter()
+                    .filter_map(|addon| {
+                        let repo = catalogue::by_ids(&listed, &addon.sources, flavor)?;
+                        Some((*addon, repo, channel_of(addon)))
+                    })
+                    .collect();
+                for chunk in named.chunks(GITHUB_AT_ONCE) {
+                    let built: Vec<Found> = std::thread::scope(|scope| {
+                        let asking: Vec<_> = chunk
+                            .iter()
+                            .map(|&(_, repo, channel)| {
+                                scope.spawn(move || {
+                                    github::latest(repo, flavor, &keys.github, channel)
+                                })
+                            })
+                            .collect();
+                        asking
+                            .into_iter()
+                            .map(|asking| asking.join().unwrap_or_else(|_| stopped()))
+                            .collect()
+                    });
+                    for (&(addon, repo, _), built) in chunk.iter().zip(built) {
+                        match built {
+                            Ok(_) => {
+                                found.entry(&addon.id).or_default().github = Some(repo.to_owned());
+                            }
+                            Err(Check::Failed(why)) => {
+                                log::warn!("618wow: unable to ask GitHub about {repo}: {why}");
+                                unsure.insert(&addon.id);
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
+            }
+            Err(why) => log::warn!("618wow: unable to read the catalogue of GitHub: {why}"),
+        }
+    }
+    let wanted: Vec<&Addon> = stuck
+        .iter()
+        .copied()
+        .filter(|addon| {
+            let id = addon.id.as_str();
+            !searched(addon) && !found.contains_key(id) && !unsure.contains(id)
+        })
+        .collect();
+    if keys.on(SourceKind::WowInterface) && !wanted.is_empty() {
         match wowinterface::list() {
             Ok(listed) => {
                 for addon in &wanted {
@@ -691,15 +753,11 @@ pub(crate) fn discover(
                     || (ours.wago.is_some() && toc.wago == ours.wago)
                     || (ours.wowi.is_some() && toc.wowi == ours.wowi)
             };
-            let channel = tracked
-                .get(&addon.id)
-                .and_then(|held| held.channel)
-                .unwrap_or(channel);
             let repo = github::find(&addon.id, flavor, &keys.github, same).and_then(|repo| {
                 let Some(repo) = repo else {
                     return Ok(None);
                 };
-                match github::latest(&repo, flavor, &keys.github, channel) {
+                match github::latest(&repo, flavor, &keys.github, channel_of(addon)) {
                     Ok(_) => Ok(Some(repo)),
                     Err(Check::Failed(why)) => Err(why),
                     Err(_) => Ok(None),
@@ -716,11 +774,12 @@ pub(crate) fn discover(
             }
         }
     }
-    wanted
+    stuck
         .into_iter()
         .filter_map(|addon| {
             let sources = found.remove(addon.id.as_str());
-            if sources.is_none() && unsure.contains(addon.id.as_str()) {
+            // Nothing new to keep, or a site may still know it.
+            if sources.is_none() && (searched(addon) || unsure.contains(addon.id.as_str())) {
                 return None;
             }
             let mut entry = tracked.get(&addon.id).cloned().unwrap_or_default();
@@ -813,8 +872,8 @@ pub(crate) fn said(check: Check) -> String {
 }
 
 /// The notes on `latest`, `addon`'s newest build, as plain text: the ones
-/// the check already held, else CurseForge's for its file. Empty where the
-/// site keeps none.
+/// the check already held, else CurseForge's for its file, or GitHub's for
+/// its release. Empty where the site keeps none.
 pub(crate) fn changelog(addon: &Addon, latest: &Latest, keys: &Keys) -> Result<String, String> {
     if let Some(notes) = &latest.changelog {
         return Ok(text::plain(notes));
@@ -823,6 +882,10 @@ pub(crate) fn changelog(addon: &Addon, latest: &Latest, keys: &Keys) -> Result<S
         (SourceKind::CurseForge, Some(mod_id), Some(file_id)) if !keys.curseforge.is_empty() => {
             curseforge::changelog(mod_id, file_id, &keys.curseforge).map(|html| text::plain(&html))
         }
+        (SourceKind::GitHub, ..) => match &latest.page_url {
+            Some(page) => github::notes(page).map(|html| text::plain(&html)),
+            None => Ok(String::new()),
+        },
         _ => Ok(String::new()),
     }
 }

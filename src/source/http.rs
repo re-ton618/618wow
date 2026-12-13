@@ -9,7 +9,7 @@ use std::{
 };
 
 use serde::{Serialize, de::DeserializeOwned};
-use ureq::Agent;
+use ureq::{Agent, ResponseExt};
 
 /// The most a site's answer may take, and a download.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -74,6 +74,29 @@ pub(crate) fn text(url: &str, headers: &[(&str, &str)]) -> Result<String, Failur
         .with_config()
         .limit(MOST_JSON)
         .read_to_string()?)
+}
+
+/// `GET url`, its redirects followed: its answer as text, and every URL
+/// asked on the way, `url` first.
+pub(crate) fn followed(url: &str) -> Result<(String, Vec<String>), Failure> {
+    let mut response = AGENT
+        .get(url)
+        .config()
+        .save_redirect_history(true)
+        .build()
+        .call()?;
+    let through = response
+        .get_redirect_history()
+        .unwrap_or_default()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let text = response
+        .body_mut()
+        .with_config()
+        .limit(MOST_JSON)
+        .read_to_string()?;
+    Ok((text, through))
 }
 
 /// `POST url` with `headers` and `body` as JSON, its JSON answer read as

@@ -116,6 +116,18 @@ impl Flavor {
         }
     }
 
+    /// The packager's name for it (BigWigsMods'): in a GitHub release's
+    /// `release.json`, and in the catalogue of the addons on GitHub.
+    pub(crate) const fn packaged(self) -> &'static str {
+        match self {
+            Self::Forever => "forever",
+            Self::Retail => "mainline",
+            Self::Classic => "mists",
+            Self::ClassicEra => "classic",
+            Self::Anniversary => "bcc",
+        }
+    }
+
     /// Words in the name of a release's file made for it.
     pub(crate) const fn asset_words(self) -> &'static [&'static str] {
         match self {

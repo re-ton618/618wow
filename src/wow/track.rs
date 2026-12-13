@@ -23,8 +23,9 @@ pub(crate) struct Tracked {
     pub channel: Option<Channel>,
     /// The site it is updated from, where the user chose one.
     pub source: Option<SourceKind>,
-    /// Looked for on the sites that want no key, since none of its own
-    /// could be asked: not looked for again.
+    /// Searched for on the sites that want no key (WoWInterface's list,
+    /// GitHub's search), since none of its own could be asked: not
+    /// searched for again. The catalogue of GitHub is still read for it.
     pub searched: bool,
 }
 

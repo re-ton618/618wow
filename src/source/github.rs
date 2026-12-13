@@ -57,6 +57,33 @@ struct Entry {
     kind: String,
 }
 
+/// What the packager (BigWigsMods') writes beside a release's zips, as
+/// `release.json`: each zip, and the clients it is built for.
+#[derive(Deserialize)]
+struct Packaged {
+    releases: Vec<Zip>,
+}
+
+#[derive(Deserialize)]
+struct Zip {
+    filename: String,
+    /// Without the libraries it needs.
+    #[serde(default)]
+    nolib: bool,
+    #[serde(default)]
+    metadata: Vec<Built>,
+}
+
+/// A client a zip is built for.
+#[derive(Deserialize)]
+struct Built {
+    /// The packager's name for it ([`Flavor::packaged`]).
+    #[serde(default)]
+    flavor: String,
+    #[serde(default)]
+    interface: u32,
+}
+
 /// `GET url` of GitHub's API, its JSON answer read as `T`. `token` lifts
 /// GitHub's limit on requests, where there is one.
 fn ask<T: DeserializeOwned>(url: &str, token: &str) -> Result<T, http::Failure> {
@@ -71,14 +98,24 @@ fn ask<T: DeserializeOwned>(url: &str, token: &str) -> Result<T, http::Failure> 
 /// What a failed request to GitHub says.
 fn said(failure: http::Failure) -> String {
     match failure.status {
-        Some(403 | 429) => "GitHub's rate limit is reached; add a token in Settings.".to_owned(),
+        Some(403 | 429) => {
+            "GitHub's hourly limit is reached: try again later, or add a token in Settings."
+                .to_owned()
+        }
         _ => failure.said,
     }
 }
 
 /// The newest release of `repo` (`owner/name`) with a zip for `flavor` on
-/// `channel`.
+/// `channel`. A stable one is read from its `release.json` where it has
+/// one ([`packaged`]), which GitHub counts no request for; its API, which
+/// lets an hour only so many, is asked for the rest.
 pub(crate) fn latest(repo: &str, flavor: Flavor, token: &str, channel: Channel) -> Found {
+    if channel == Channel::Stable
+        && let Some(latest) = packaged(repo, flavor)
+    {
+        return Ok(latest);
+    }
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
     let releases: Vec<Release> = ask(&url, token).map_err(|failure| match failure.status {
         Some(404) => Check::Unavailable("No such GitHub repository.".to_owned()),
@@ -86,6 +123,102 @@ pub(crate) fn latest(repo: &str, flavor: Flavor, token: &str, channel: Channel) 
     })?;
     pick(&releases, flavor, channel)
         .ok_or_else(|| Check::Unavailable("No release on GitHub.".to_owned()))
+}
+
+/// The release GitHub's site calls `repo`'s latest (its newest full one),
+/// as the `release.json` among its files tells it: the site is asked, not
+/// the API. `None` where it has none, or no zip in it for `flavor`.
+fn packaged(repo: &str, flavor: Flavor) -> Option<Latest> {
+    let url = format!("https://github.com/{repo}/releases/latest/download/release.json");
+    let (text, through) = http::followed(&url).ok()?;
+    of_packaged(repo, &text, &through, flavor)
+}
+
+/// The build for `flavor` that the `release.json` `text` of `repo` lists,
+/// `through` being the URLs asked for it: the one of its release says its
+/// tag.
+fn of_packaged(repo: &str, text: &str, through: &[String], flavor: Flavor) -> Option<Latest> {
+    let listed: Packaged = serde_json::from_str(text).ok()?;
+    let tag = through.iter().find_map(|url| tag_of(url))?;
+    let zip = pick_zip(&listed.releases, flavor)?;
+    Some(Latest {
+        source: SourceKind::GitHub,
+        version: clean_tag(&unescaped(tag)),
+        file_id: None,
+        file_name: zip.filename.clone(),
+        download_url: Some(format!(
+            "https://github.com/{repo}/releases/download/{tag}/{}",
+            escaped(&zip.filename)
+        )),
+        page_url: Some(format!("https://github.com/{repo}/releases/tag/{tag}")),
+        // Read when they are asked for ([`notes`]).
+        changelog: None,
+        requires: Vec::new(),
+    })
+}
+
+/// The tag in the URL of a release's file (`…/releases/download/<tag>/<file>`),
+/// as the URL writes it.
+fn tag_of(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("/releases/download/")?;
+    let rest = rest.split(['?', '#']).next()?;
+    let (tag, _) = rest.rsplit_once('/')?;
+    (!tag.is_empty()).then_some(tag)
+}
+
+/// The zip of `zips` for `flavor` (the ones without libraries left out):
+/// the only one, else the first built for it.
+fn pick_zip(zips: &[Zip], flavor: Flavor) -> Option<&Zip> {
+    let mut whole = zips
+        .iter()
+        .filter(|zip| !zip.nolib && zip.filename.to_lowercase().ends_with(".zip"));
+    let first = whole.next()?;
+    let Some(second) = whole.next() else {
+        return Some(first);
+    };
+    [first, second].into_iter().chain(whole).find(|zip| {
+        zip.metadata.iter().any(|built| {
+            flavor.interfaces().contains(&built.interface)
+                || built.flavor.eq_ignore_ascii_case(flavor.packaged())
+        })
+    })
+}
+
+/// The notes of the release whose page is `page` (`…/releases/tag/<tag>`),
+/// in HTML, from the feed of the repository's releases on GitHub's site:
+/// empty where the feed, which holds the newest few, has none of it.
+pub(crate) fn notes(page: &str) -> Result<String, String> {
+    let Some((repo, tag)) = page.split_once("/releases/tag/") else {
+        return Ok(String::new());
+    };
+    let feed = http::text(&format!("{repo}/releases.atom"), &[]).map_err(|failure| failure.said)?;
+    Ok(notes_of(&feed, &unescaped(tag)).unwrap_or_default())
+}
+
+/// The notes, in HTML, of the release tagged `tag` in the Atom `feed` of a
+/// repository's releases.
+fn notes_of(feed: &str, tag: &str) -> Option<String> {
+    fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+        let (_, rest) = text.split_once(open)?;
+        let (held, _) = rest.split_once(close)?;
+        Some(held)
+    }
+    feed.split("<entry>").skip(1).find_map(|entry| {
+        let link = between(entry, "href=\"", "\"")?;
+        let (_, named) = link.split_once("/releases/tag/")?;
+        if unescaped(named) != tag {
+            return None;
+        }
+        let content = between(entry, "<content", "</content>")?;
+        let (_, html) = content.split_once('>')?;
+        // The feed holds the HTML as text: its tags are escaped, and its
+        // own `&` once more.
+        Some(
+            html.replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&"),
+        )
+    })
 }
 
 /// The repository of the addon whose main folder is `folder`: of the ones
@@ -197,6 +330,30 @@ fn escaped(text: &str) -> String {
             }
         })
         .collect()
+}
+
+/// `text` as it reads once what a URL escaped (`%2B`) is itself again.
+fn unescaped(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = text
+            .get(at + 1..at + 3)
+            .filter(|_| bytes[at] == b'%')
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match byte {
+            Some(byte) => {
+                out.push(byte);
+                at += 3;
+            }
+            None => {
+                out.push(bytes[at]);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The first published release with a zip for `flavor`; prereleases count
@@ -321,6 +478,86 @@ mod tests {
         );
         assert!(toc_paths(&entries, "Details", Flavor::Forever).is_empty());
         assert_eq!(escaped("Elv UI+"), "Elv%20UI%2B");
+    }
+
+    const RELEASE_JSON: &str = r#"{"releases":[
+        {"filename":"Thing-v1.2.0-nolib.zip","nolib":true,
+         "metadata":[{"flavor":"forever","interface":16001}]},
+        {"filename":"Thing-v1.2.0-classic.zip","nolib":false,
+         "metadata":[{"flavor":"classic","interface":11508},{"flavor":"mists","interface":50503}]},
+        {"filename":"Thing-v1.2.0+b.zip","nolib":false,
+         "metadata":[{"flavor":"mainline","interface":120000},{"flavor":"forever","interface":16001}]}
+    ]}"#;
+
+    #[test]
+    fn a_release_json_gives_the_build_for_the_flavor_without_the_api() {
+        let through = [
+            "https://github.com/a/Thing/releases/latest/download/release.json".to_owned(),
+            "https://github.com/a/Thing/releases/download/bundle/v1.2.0%2Bb/release.json"
+                .to_owned(),
+            "https://release-assets.githubusercontent.com/x/y?sig=1".to_owned(),
+        ];
+        let latest = of_packaged("a/Thing", RELEASE_JSON, &through, Flavor::Forever).unwrap();
+        assert_eq!(latest.source, SourceKind::GitHub);
+        // As the API's tag gives it: an install made from either is the same.
+        assert_eq!(latest.version, "1.2.0+b");
+        assert_eq!(latest.file_name, "Thing-v1.2.0+b.zip");
+        assert_eq!(
+            latest.download_url.as_deref(),
+            Some(
+                "https://github.com/a/Thing/releases/download/bundle/v1.2.0%2Bb/Thing-v1.2.0%2Bb.zip"
+            )
+        );
+        assert_eq!(
+            latest.page_url.as_deref(),
+            Some("https://github.com/a/Thing/releases/tag/bundle/v1.2.0%2Bb")
+        );
+        let era = of_packaged("a/Thing", RELEASE_JSON, &through, Flavor::ClassicEra).unwrap();
+        assert_eq!(era.file_name, "Thing-v1.2.0-classic.zip");
+        // By the interface number, whatever the flavor is called.
+        let mists = of_packaged("a/Thing", RELEASE_JSON, &through, Flavor::Classic).unwrap();
+        assert_eq!(mists.file_name, "Thing-v1.2.0-classic.zip");
+        // None of several is built for it: the API is asked.
+        assert!(of_packaged("a/Thing", RELEASE_JSON, &through, Flavor::Anniversary).is_none());
+        // The only zip is taken as it is.
+        let only = r#"{"releases":[{"filename":"Thing.zip","nolib":false,
+            "metadata":[{"flavor":"mainline","interface":120000}]}]}"#;
+        let taken = of_packaged("a/Thing", only, &through, Flavor::Forever).unwrap();
+        assert_eq!(taken.file_name, "Thing.zip");
+        // No release's URL among the ones asked, or no list: nothing.
+        assert!(of_packaged("a/Thing", only, &through[..1], Flavor::Forever).is_none());
+        assert!(of_packaged("a/Thing", "<html>", &through, Flavor::Forever).is_none());
+        assert_eq!(
+            tag_of("https://github.com/a/b/releases/download/v1/x.zip?y=1"),
+            Some("v1")
+        );
+        assert_eq!(unescaped("bundle%2Fv1.2.0%2Bb%"), "bundle/v1.2.0+b%");
+    }
+
+    #[test]
+    fn a_release_s_notes_are_read_from_the_feed_by_its_tag() {
+        let feed = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <link type="text/html" rel="alternate" href="https://github.com/a/Thing/releases"/>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.2.0</id>
+    <link rel="alternate" type="text/html" href="https://github.com/a/Thing/releases/tag/v1.2.0"/>
+    <title>v1.2.0</title>
+    <content type="html">&lt;p&gt;Plain&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/bundle/v1.2.0+b</id>
+    <link rel="alternate" type="text/html" href="https://github.com/a/Thing/releases/tag/bundle%2Fv1.2.0%2Bb"/>
+    <title>Bundle</title>
+    <content type="html">&lt;ul&gt;&lt;li&gt;Fixed &amp;amp; faster&lt;/li&gt;&lt;/ul&gt;</content>
+  </entry>
+</feed>"#;
+        assert_eq!(
+            notes_of(feed, "bundle/v1.2.0+b").as_deref(),
+            Some("<ul><li>Fixed &amp; faster</li></ul>")
+        );
+        assert_eq!(notes_of(feed, "v1.2.0").as_deref(), Some("<p>Plain</p>"));
+        assert_eq!(notes_of(feed, "v1.1.0"), None);
     }
 
     #[test]

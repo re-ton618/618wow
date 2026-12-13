@@ -73,8 +73,12 @@ cargo run --release -- "path/to/World of Warcraft"   # opens that one
 
 CurseForge and Wago addons are only checked once you add an API key in
 Settings (get one at [console.curseforge.com](https://console.curseforge.com)
-or [addons.wago.io](https://addons.wago.io)). A GitHub token is optional; it
-lifts GitHub's rate limit.
+or [addons.wago.io](https://addons.wago.io)). Without one, an addon that
+names only those sites is looked for on GitHub (in the
+[catalogue of its addons](https://github.com/layday/github-wow-addon-catalogue),
+by the ids its TOC files name) and on WoWInterface, and updated from there.
+A GitHub token is optional: releases made with the packager are read
+without GitHub's API, which only the rest still count against.
 
 ### Command line
 
