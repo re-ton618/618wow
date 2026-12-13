@@ -1,5 +1,4 @@
-More addons update without an API key: 618wow finds them on GitHub and WoWInterface.
+Faster, lighter updates from GitHub: more addons update without an API key, and fewer of GitHub's requests are used.
 
-- Addons that name only CurseForge or Wago are looked for on WoWInterface and GitHub, and updated from there when found (Questie, MerathilisUI and more)
-- When an addon's site has no build to install, its other sites are tried
-- Settings › Sites turns each site on or off for checks and updates
+- Addons that name only CurseForge or Wago are found through the catalogue of GitHub's addons, checked again every time so newly listed ones are picked up
+- Releases made with the packager are read without GitHub's API, so checks rarely hit its rate limit, with or without a token
