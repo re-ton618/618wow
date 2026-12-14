@@ -1,4 +1,5 @@
-Faster, lighter updates from GitHub: more addons update without an API key, and fewer of GitHub's requests are used.
+CurseForge addons now update without an API key.
 
-- Addons that name only CurseForge or Wago are found through the catalogue of GitHub's addons, checked again every time so newly listed ones are picked up
-- Releases made with the packager are read without GitHub's API, so checks rarely hit its rate limit, with or without a token
+- CurseForge addons are checked and updated straight from CurseForge, no key needed; a key in Settings is now optional
+- Addons whose files name no site are recognised on CurseForge by their name and installed version (LayerSwap, auxForever, Goonberg Data and more)
+- Paste a CurseForge page link, or curseforge.com/projects/<Project ID>, to install an addon and keep it updating from there
