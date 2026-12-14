@@ -26,6 +26,20 @@ pub(crate) use http::download;
 
 /// How many GitHub repositories are asked at once.
 const GITHUB_AT_ONCE: usize = 6;
+/// Whether CurseForge is asked without a key, through its site's pages:
+/// never under test, where nothing talks to a site.
+const CURSE_KEYLESS: bool = !cfg!(test);
+
+/// Whether CurseForge can be asked with `keys`: with a key, or through its
+/// site's pages.
+fn curse_usable(keys: &Keys) -> bool {
+    CURSE_KEYLESS || !keys.curseforge.is_empty()
+}
+
+/// Whether CurseForge can be asked what unknown addons are ([`identify`]).
+pub(crate) fn can_identify(keys: &Keys) -> bool {
+    keys.on(SourceKind::CurseForge) && curse_usable(keys)
+}
 
 /// A site addons are updated from.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
@@ -218,8 +232,9 @@ fn names(sources: &Sources, kind: SourceKind) -> bool {
 }
 
 /// The sites `sources` names that can be asked with `keys`, in the order
-/// of [`SourceKind::ALL`]: Tukui, CurseForge (with a key), Wago (with a
-/// key), WoWInterface and GitHub; the ones turned off left out.
+/// of [`SourceKind::ALL`]: Tukui, CurseForge (with a key, or through its
+/// site), Wago (with a key), WoWInterface and GitHub; the ones turned off
+/// left out.
 pub(crate) fn usable(sources: &Sources, keys: &Keys) -> Vec<SourceKind> {
     SourceKind::ALL
         .into_iter()
@@ -227,7 +242,7 @@ pub(crate) fn usable(sources: &Sources, keys: &Keys) -> Vec<SourceKind> {
             names(sources, *kind)
                 && keys.on(*kind)
                 && match kind {
-                    SourceKind::CurseForge => !keys.curseforge.is_empty(),
+                    SourceKind::CurseForge => curse_usable(keys),
                     SourceKind::Wago => !keys.wago.is_empty(),
                     _ => true,
                 }
@@ -339,10 +354,10 @@ pub(crate) fn identify(
     keys: &Keys,
     skip: &BTreeSet<String>,
 ) -> Result<Vec<(String, Tracked)>, String> {
-    if keys.curseforge.is_empty() || !keys.on(SourceKind::CurseForge) {
+    if !can_identify(keys) {
         return Ok(Vec::new());
     }
-    let candidates: Vec<(&Addon, u32)> = addons
+    let unknowns: Vec<&Addon> = addons
         .iter()
         .filter(|addon| {
             let held = tracked.get(&addon.id);
@@ -350,6 +365,12 @@ pub(crate) fn identify(
                 && !held.is_some_and(|held| held.ignored)
                 && unknown(addon, held, keys)
         })
+        .collect();
+    if keys.curseforge.is_empty() {
+        return Ok(recognised(&unknowns, addons, tracked));
+    }
+    let candidates: Vec<(&Addon, u32)> = unknowns
+        .into_iter()
         .filter_map(|addon| match wow::fingerprint(addons_dir, &addon.id) {
             Ok(fingerprint) => Some((addon, fingerprint)),
             Err(error) => {
@@ -414,6 +435,94 @@ pub(crate) fn identify(
         .collect();
     found.sort_by(|(a, _), (b, _)| a.cmp(b));
     Ok(found)
+}
+
+/// What CurseForge is, without a key, of each of `unknowns`
+/// ([`curseforge::recognise`]), among `addons`; one addon a mod, the one
+/// with the shortest id. What to keep about each one found, by addon id.
+fn recognised(
+    unknowns: &[&Addon],
+    addons: &[Addon],
+    tracked: &BTreeMap<String, Tracked>,
+) -> Vec<(String, Tracked)> {
+    let mut by_mod: BTreeMap<u32, (&Addon, Installed)> = BTreeMap::new();
+    for chunk in unknowns.chunks(GITHUB_AT_ONCE) {
+        let found: Vec<(&Addon, (u32, Installed))> = std::thread::scope(|scope| {
+            let asking: Vec<_> = chunk
+                .iter()
+                .map(|&addon| {
+                    let parents = parents(addon, addons, tracked);
+                    let asking = scope.spawn(move || {
+                        curseforge::recognise(&addon.id, &addon.name, &addon.version, &parents)
+                    });
+                    (addon, asking)
+                })
+                .collect();
+            asking
+                .into_iter()
+                .filter_map(|(addon, asking)| Some((addon, asking.join().ok().flatten()?)))
+                .collect()
+        });
+        for (addon, (curse, installed)) in found {
+            let better = by_mod.get(&curse).is_none_or(|(held, _)| {
+                (addon.id.len(), addon.id.to_lowercase()) < (held.id.len(), held.id.to_lowercase())
+            });
+            if better {
+                by_mod.insert(curse, (addon, installed));
+            }
+        }
+    }
+    let mut found: Vec<(String, Tracked)> = by_mod
+        .into_iter()
+        .map(|(curse, (addon, installed))| {
+            let mut entry = tracked.get(&addon.id).cloned().unwrap_or_default();
+            entry.installed = Some(installed);
+            entry.sources.curse = Some(curse);
+            entry.folders.clone_from(&addon.folders);
+            (addon.id.clone(), entry)
+        })
+        .collect();
+    found.sort_by(|(a, _), (b, _)| a.cmp(b));
+    found
+}
+
+/// The folders `addon` needs of its own family, whose names start as its
+/// main folder's or title's does (`GoonbergTerminal` of
+/// `GoonbergData_EU_Normal_Alliance`, not `Ace3`): each with its
+/// CurseForge mod, where one of `addons` is it and names one.
+fn parents<'a>(
+    addon: &'a Addon,
+    addons: &[Addon],
+    tracked: &BTreeMap<String, Tracked>,
+) -> Vec<(&'a str, Option<u32>)> {
+    let letters = |text: &str| -> Vec<char> {
+        text.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|char| char.to_ascii_lowercase())
+            .collect()
+    };
+    let shared = |a: &[char], b: &[char]| a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    let ours = [letters(&addon.id), letters(&addon.name)];
+    addon
+        .deps
+        .iter()
+        .filter(|dep| {
+            let theirs = letters(dep);
+            ours.iter().any(|ours| shared(ours, &theirs) >= 4)
+        })
+        .map(|dep| {
+            let known = addons
+                .iter()
+                .find(|other| other.id.eq_ignore_ascii_case(dep))
+                .and_then(|other| {
+                    other
+                        .sources
+                        .curse
+                        .or_else(|| tracked.get(&other.id).and_then(|held| held.sources.curse))
+                });
+            (dep.as_str(), known)
+        })
+        .collect()
 }
 
 /// `addons` and `tracked` with `found` taken in.
@@ -805,7 +914,7 @@ pub(crate) fn resolve(
 ) -> Result<(Sources, Latest), String> {
     let (sources, found) = match link::parse(text)? {
         link::Link::CurseForgeId { id } => {
-            if keys.curseforge.is_empty() {
+            if !curse_usable(keys) {
                 return Err("Needs a CurseForge API key (Settings).".to_owned());
             }
             let sources = Sources {
@@ -816,7 +925,7 @@ pub(crate) fn resolve(
             (sources, found)
         }
         link::Link::CurseForge { slug } => {
-            if keys.curseforge.is_empty() {
+            if !curse_usable(keys) {
                 return Err("Needs a CurseForge API key (Settings).".to_owned());
             }
             let (id, latest) =
@@ -879,7 +988,7 @@ pub(crate) fn changelog(addon: &Addon, latest: &Latest, keys: &Keys) -> Result<S
         return Ok(text::plain(notes));
     }
     match (latest.source, addon.sources.curse, latest.file_id) {
-        (SourceKind::CurseForge, Some(mod_id), Some(file_id)) if !keys.curseforge.is_empty() => {
+        (SourceKind::CurseForge, Some(mod_id), Some(file_id)) if curse_usable(keys) => {
             curseforge::changelog(mod_id, file_id, &keys.curseforge).map(|html| text::plain(&html))
         }
         (SourceKind::GitHub, ..) => match &latest.page_url {

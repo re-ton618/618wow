@@ -967,8 +967,8 @@ impl Store {
         self.checking.set(true);
         self.job(
             move || {
-                // Without a key nothing is asked: not a run.
-                let found = (!keys.curseforge.is_empty())
+                // CurseForge off, or no way to ask it: not a run.
+                let found = source::can_identify(&keys)
                     .then(|| {
                         source::identify(&install.addons_dir(), &addons, &tracked, &keys, &skip)
                             .map_err(|why| log::warn!("618wow: unable to recognise addons: {why}"))

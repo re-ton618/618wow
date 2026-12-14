@@ -1,0 +1,6 @@
+# 618wow's CurseForge proxy. Deploy: `npx wrangler deploy` (from this folder),
+# then build the app against it:
+#   CURSEFORGE_PROXY=https://618wow-curseforge.<account>.workers.dev cargo build --release
+name = "618wow-curseforge"
+main = "src/index.js"
+compatibility_date = "2026-12-01"

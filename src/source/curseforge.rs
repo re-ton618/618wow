@@ -1,7 +1,10 @@
-//! CurseForge: needs the user's own API key. Its mods are asked for in
-//! batches; a mod whose latest files hold none for the flavor is asked for
-//! its files for it. Folders that name no site are asked about by their
-//! fingerprints.
+//! CurseForge. With the user's API key its API is asked: mods in
+//! batches, a mod whose latest files hold none for the flavor asked for its
+//! files for it, and folders that name no site by their fingerprints.
+//! Without one, the JSON its own pages read is asked instead ([`web`]):
+//! mod by mod, and never by fingerprint.
+
+mod web;
 
 use serde::Deserialize;
 
@@ -53,6 +56,8 @@ struct File {
     display_name: String,
     file_name: String,
     release_type: u8,
+    /// `dateCreated` on the site's pages.
+    #[serde(alias = "dateCreated")]
     file_date: String,
     /// `None` where the author keeps the file off other apps.
     download_url: Option<String>,
@@ -60,6 +65,9 @@ struct File {
     game_versions: Vec<String>,
     #[serde(default)]
     sortable_game_versions: Vec<Sortable>,
+    /// The game version types it is for, on the site's pages.
+    #[serde(default)]
+    game_version_type_ids: Vec<u32>,
     /// The folders it holds, each with its fingerprint.
     #[serde(default)]
     modules: Vec<Module>,
@@ -159,8 +167,25 @@ struct Sortable {
     game_version_type_id: Option<u32>,
 }
 
-/// The newest file of each of `ids` for `flavor` on its channel, in order.
+/// The mod an addon whose TOC names no site is, without a key: by a slug of
+/// its `folder` or `title`, or among the mods that need one of its
+/// `parents` (folder, and mod where known), where one of the mod's files is
+/// its `version`. The mod's id and the file installed.
+pub(crate) fn recognise(
+    folder: &str,
+    title: &str,
+    version: &str,
+    parents: &[(&str, Option<u32>)],
+) -> Option<(u32, Installed)> {
+    web::recognise(folder, title, version, parents)
+}
+
+/// The newest file of each of `ids` for `flavor` on its channel, in order;
+/// asked of the site's pages where `key` is empty.
 pub(crate) fn latest(ids: &[(u32, Channel)], flavor: Flavor, key: &str) -> Vec<Found> {
+    if key.is_empty() {
+        return web::latest(ids, flavor);
+    }
     let headers = [("x-api-key", key), ("Accept", "application/json")];
     let mut found = Vec::with_capacity(ids.len());
     for batch in ids.chunks(BATCH) {
@@ -182,13 +207,16 @@ pub(crate) fn latest(ids: &[(u32, Channel)], flavor: Flavor, key: &str) -> Vec<F
 }
 
 /// The mod whose page is `…/wow/addons/<slug>`: its id and newest file for
-/// `flavor` on `channel`.
+/// `flavor` on `channel`; asked of the site's pages where `key` is empty.
 pub(crate) fn by_slug(
     slug: &str,
     flavor: Flavor,
     key: &str,
     channel: Channel,
 ) -> Result<(u32, Latest), Check> {
+    if key.is_empty() {
+        return web::by_slug(slug, flavor, channel);
+    }
     let headers = [("x-api-key", key), ("Accept", "application/json")];
     let url = format!("{API}/mods/search?gameId=1&classId=1&slug={slug}");
     let mods: Mods = http::get(&url, &headers).map_err(failed)?;
@@ -247,6 +275,7 @@ fn pick(files: &[File], flavor: Flavor, channel: Channel) -> Option<&File> {
         file.sortable_game_versions
             .iter()
             .any(|version| version.game_version_type_id == Some(flavor.curse_type()))
+            || file.game_version_type_ids.contains(&flavor.curse_type())
             || file.game_versions.iter().any(|version| {
                 flavor
                     .game_versions()
@@ -293,8 +322,11 @@ fn latest_of(file: &File, page_url: Option<String>) -> Latest {
 }
 
 /// The notes on the file `file_id` of the mod `mod_id`, as CurseForge
-/// keeps them (HTML).
+/// keeps them (HTML); asked of the site's pages where `key` is empty.
 pub(crate) fn changelog(mod_id: u32, file_id: u64, key: &str) -> Result<String, String> {
+    if key.is_empty() {
+        return web::changelog(mod_id, file_id);
+    }
     #[derive(Deserialize)]
     struct Changelog {
         data: String,

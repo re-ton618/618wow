@@ -5,7 +5,8 @@ use crate::wow;
 /// The page a link leads to: the addon's id there, or what finds it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Link {
-    /// CurseForge's Install button: the mod's id.
+    /// CurseForge's Install button, or `curseforge.com/projects/<id>`: the
+    /// mod's id.
     CurseForgeId {
         id: u32,
     },
@@ -66,6 +67,9 @@ pub(crate) fn parse(text: &str) -> Result<Link, String> {
                 slug: slug.to_owned(),
             });
         }
+    }
+    if let Some(id) = after(&lower, "curseforge.com/projects/").and_then(leading_number) {
+        return Ok(Link::CurseForgeId { id });
     }
     if let Some(rest) = after(&lower, "addons.wago.io/addons/") {
         let slug = segment(rest);
@@ -157,6 +161,10 @@ mod tests {
             Ok(Link::Wago {
                 slug: "details".to_owned()
             })
+        );
+        assert_eq!(
+            parse("https://www.curseforge.com/projects/1844986"),
+            Ok(Link::CurseForgeId { id: 1844986 })
         );
         assert_eq!(parse("https://example.com/x"), Err(NOT_A_LINK.to_owned()));
         assert_eq!(

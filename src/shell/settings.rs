@@ -34,7 +34,7 @@ pub(super) fn panel(
         .child(key_row(
             store,
             "CurseForge",
-            "API key",
+            "API key (optional)",
             "curseforge-key",
             |keys| &mut keys.curseforge,
         ))

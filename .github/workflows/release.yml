@@ -86,6 +86,10 @@ jobs:
         run: cargo test --locked
 
       - name: Package
+        # The CurseForge proxy the app asks instead of curseforge.com
+        # (worker/curseforge); unset, it asks the site itself.
+        env:
+          CURSEFORGE_PROXY: ${{ vars.CURSEFORGE_PROXY }}
         run: nsh package --target windows
 
       - name: Gather

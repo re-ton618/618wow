@@ -13,17 +13,20 @@
   drives, or a folder you pick) and lists the addons of each flavor.
 - Reads every addon from its TOC files and groups the folders of one
   download into one addon (ElvUI's three folders are one row).
-- Recognises addons whose TOC files name no site by their CurseForge
-  fingerprint (with a CurseForge key).
-- Checks for updates on Tukui, WoWInterface, CurseForge and Wago (each with
-  your own API key) and GitHub, then updates one addon or all of them.
+- Recognises addons whose TOC files name no site on CurseForge: by their
+  fingerprint with a CurseForge key, else by their folder or title and
+  their version.
+- Checks for updates on Tukui, WoWInterface, CurseForge (no key needed),
+  Wago (with your own API key) and GitHub, then updates one addon or all of them.
   Each addon follows the default release channel (Settings) or its own:
   stable, beta or alpha. An addon on several sites can be updated from the
   one you choose (its details, *Source*). An addon can be set aside from
   updates (its menu, *Ignore updates*), or downloaded again over its
   folders (*Reinstall*).
 - Installs an addon from a pasted CurseForge, WoWInterface, GitHub or Wago
-  link (*Add* in the bar), or from the *Install* button on CurseForge's and
+  link (*Add* in the bar; for CurseForge its page, or
+  `curseforge.com/projects/<Project ID>`), and keeps updating it from
+  there; or from the *Install* button on CurseForge's and
   Wago's addon pages (the app handles `curseforge://` and `wago-app://`
   links). Libraries an addon needs on CurseForge are installed with it; the
   details of an installed addon missing some offer to install them.
@@ -71,10 +74,16 @@ cargo run --release                                  # finds your installs
 cargo run --release -- "path/to/World of Warcraft"   # opens that one
 ```
 
-CurseForge and Wago addons are only checked once you add an API key in
-Settings (get one at [console.curseforge.com](https://console.curseforge.com)
-or [addons.wago.io](https://addons.wago.io)). Without one, an addon that
-names only those sites is looked for on GitHub (in the
+CurseForge addons are checked without a key, through the JSON CurseForge's
+own pages read (`www.curseforge.com/api/v1`): mod by mod, by the id the TOC
+files name. A CurseForge API key in Settings
+([console.curseforge.com](https://console.curseforge.com)) switches to the
+official API, which also recognises addons whose TOC names no site by their
+fingerprint. A build can ask a proxy instead of the site:
+`CURSEFORGE_PROXY=https://… cargo build --release` (the Cloudflare Worker in
+`worker/curseforge`). Wago addons need a key from
+[addons.wago.io](https://addons.wago.io); without one, an addon that names
+only Wago is looked for on GitHub (in the
 [catalogue of its addons](https://github.com/layday/github-wow-addon-catalogue),
 by the ids its TOC files name) and on WoWInterface, and updated from there.
 A GitHub token is optional: releases made with the packager are read
