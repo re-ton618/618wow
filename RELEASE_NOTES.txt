@@ -1,5 +1,8 @@
-CurseForge addons now update without an API key.
+Built on NSH 0.10: smoother windows, faster saving and sharper text.
 
-- CurseForge addons are checked and updated straight from CurseForge, no key needed; a key in Settings is now optional
-- Addons whose files name no site are recognised on CurseForge by their name and installed version (LayerSwap, auxForever, Goonberg Data and more)
-- Paste a CurseForge page link, or curseforge.com/projects/<Project ID>, to install an addon and keep it updating from there
+- Settings and installed addons are saved faster, with only what changed written each time
+- The window keeps its size and place across monitors with different scaling, and text stays crisp at 100% scaling (Windows)
+- Windows open at the right layout and resize smoothly (Linux)
+- The selection in text fields shows in the theme's accent on every platform
+- Screen readers read text fields and dialogs (Windows)
+- Many smaller fixes to menus, popups, focus and the update check
