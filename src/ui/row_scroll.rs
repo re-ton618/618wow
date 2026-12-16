@@ -438,6 +438,7 @@ impl RowScroll {
                     max: Some(max.get().round()),
                     now: Some(target.get().round()),
                     text: Some(rows_label().into()),
+                    ..AccessibilityValue::default()
                 })
             })
             .accessibility_actions(vec![

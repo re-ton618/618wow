@@ -70,13 +70,10 @@ fn field(value: Signal<String>) -> Input {
         .bg(theme::BACKGROUND)
         .placeholder_color(theme::TEXT_FAINT)
         .caret_color(theme::ACCENT)
-        // Windows' text box takes the selection as plain RGB, dropping
-        // alpha, so the tint is laid over the field's background up front.
-        .selection_color(|| {
-            nsh_core::element::color(theme::BACKGROUND.get()).blend(nsh_core::element::color(
-                theme::ACCENT.opacity(SELECTION_TINT).get(),
-            ))
-        })
+        // Translucent, so NSH draws it as written on every platform (Windows'
+        // text box blends it over the field itself); an opaque color would
+        // be faded again to the system highlight's opacity.
+        .selection_color(|| nsh_core::element::color(theme::ACCENT.opacity(SELECTION_TINT).get()))
         .auto_correct(false)
         .auto_capitalize(AutoCapitalize::None)
 }

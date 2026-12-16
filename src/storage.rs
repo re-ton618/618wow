@@ -58,8 +58,9 @@ pub(crate) struct StoredSettings {
 }
 
 /// Reads and writes the file NSH keeps the app's storage in
-/// (`dir/storage.json`) directly, on this thread: the command line has no
-/// engine to ask.
+/// (`dir/storage.json`, and since NSH 0.10 the `storage.log` of the changes
+/// since it was last written) directly, on this thread: the command line has
+/// no engine to ask.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_direct(dir: &Path) {
     let storage = nsh_engine::FileStorage::open(dir);
