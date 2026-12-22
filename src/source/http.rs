@@ -16,10 +16,19 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 /// The most of an answer read: the largest list a site sends is a few MB.
 const MOST_JSON: u64 = 32 << 20;
+/// A connection's buffers, which it has twice (its socket's and its
+/// TLS's) and keeps while it waits for the next request, half a MB of them
+/// at the client's own sizes. An answer's headers have to fit in the first,
+/// so it is as large as the client lets them be; the second takes what is
+/// sent, a small question.
+const INPUT_BUFFER: usize = 64 << 10;
+const OUTPUT_BUFFER: usize = 16 << 10;
 
 static AGENT: LazyLock<Agent> = LazyLock::new(|| {
     Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
+        .input_buffer_size(INPUT_BUFFER)
+        .output_buffer_size(OUTPUT_BUFFER)
         .user_agent(concat!("618wow/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
