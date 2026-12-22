@@ -55,6 +55,9 @@ pub(crate) struct StoredSettings {
     pub channel: Channel,
     /// How the addon lists are sorted.
     pub sort: Sort,
+    /// The newer 618wow the user ignored: not offered by itself again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignored_update: Option<String>,
 }
 
 /// Reads and writes the file NSH keeps the app's storage in

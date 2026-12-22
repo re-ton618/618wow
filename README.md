@@ -80,8 +80,9 @@
   channel and whether its updates are ignored. Dropped on another
   install's window, it installs them as they are, kept the same way.
 - 26 themes, switched live from Settings.
-- Updates itself: a newer 618wow is offered when it starts, and from
-  Settings › *Check for updates*.
+- Updates itself when you say so: a newer 618wow is offered with what
+  changed, to install now, on the next restart or not at all. Settings ›
+  *Check for updates* looks for one too.
 
 ## Install
 
@@ -176,13 +177,14 @@ cargo test     # the TOC reader, grouping, fingerprints, sites, installer, backu
 | `src/installer.rs` | Unpacking a download into AddOns, and removing. No UI. |
 | `src/ops.rs`, `src/backup.rs`, `src/pack.rs` | Updating, installing from a link, settings backups, addon packs (zips with what is kept about each addon): shared by the window and the command line. No UI. |
 | `src/store.rs` | The app's state and every action, run off the UI thread. |
+| `src/app_update.rs` | The app's own updates: checking, downloading, installing. |
 | `src/cli.rs` | The command line. |
 | `src/shell/`, `src/ui/` | The window and its shared controls. |
 | `src/theme.rs`, `themes/*.json` | The color roles, and one file per theme. |
 
 The UI follows the 618 style: everything is a block, a color is always a
 theme role, a size is a named constant, and messages are strips, never
-dialogs.
+dialogs (but for the prompt that offers a newer 618wow).
 
 ### Releasing
 

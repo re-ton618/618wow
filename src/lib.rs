@@ -8,6 +8,7 @@
 //! `ui`, `theme`) only read and call the store.
 
 pub mod app;
+mod app_update;
 mod assets;
 mod backup;
 #[cfg(not(target_arch = "wasm32"))]

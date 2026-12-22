@@ -20,11 +20,11 @@ use nsh_core::{
     element::Owner,
     file_dialog::{FileFilter, OpenDialog, SaveDialog},
     prelude::*,
-    runtime::{UpdatePromptOptions, prompt_for_update},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    app_update::AppUpdate,
     backup::{self, Backup},
     installer, ops,
     pack::{self, Pack},
@@ -289,6 +289,8 @@ pub(crate) struct Store {
     /// not as long as the cell whose press called it.
     owner: Owner,
     pub theme: ActiveTheme,
+    /// The newer 618wow, if there is one.
+    pub app_update: AppUpdate,
 
     /// Every install found, and the one shown.
     pub installs: Signal<Arc<Vec<Install>>>,
@@ -371,6 +373,7 @@ impl Store {
         let store = Self {
             owner: Owner::current(),
             theme: ActiveTheme::restore(),
+            app_update: AppUpdate::new(),
             installs: signal(Arc::default()),
             install: signal(None),
             addons: signal(Arc::default()),
@@ -1990,20 +1993,6 @@ impl Store {
             }
         });
         self.scan();
-    }
-
-    // ----- the app's own updates -------------------------------------
-
-    /// Asks the app's GitHub Releases for a newer 618wow (`nsh.json`'s
-    /// `"updater"`) and offers it in NSH's prompt. `quiet`: the check at
-    /// launch, which shows nothing unless there is one. A build `nsh
-    /// package` did not make (`cargo run`, tests) has nothing to check.
-    pub(crate) fn check_app_update(self, quiet: bool) {
-        self.owner.run(|| {
-            spawn(prompt_for_update(
-                UpdatePromptOptions::default().quiet(quiet),
-            ));
-        });
     }
 
     // ----- settings ----------------------------------------------------

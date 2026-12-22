@@ -72,6 +72,49 @@ fn install() -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, root)
 }
 
+/// The update configuration `nsh package` leaves among the app's assets.
+struct UpdaterConfig;
+
+impl nsh_engine::Assets for UpdaterConfig {
+    fn read(&self, uri: &str) -> Result<Vec<u8>, String> {
+        if uri != "asset:/nsh-updater.json" {
+            return Err(format!("no {uri}"));
+        }
+        let config = serde_json::json!({
+            "id": crate::APP_ID, "version": "1.0.0", "github": "someone/618wow"
+        });
+        Ok(config.to_string().into_bytes())
+    }
+}
+
+/// The app as version 1.0.0 of a package, with `storage`, whose newest
+/// release is `newest`; `None`: the release cannot be reached. A test
+/// binary is no installed app: it cannot install the update over itself.
+fn start_packaged(storage: std::sync::Arc<MemoryStorage>, newest: Option<&str>) -> Headless {
+    let mut platforms = serde_json::Map::new();
+    platforms.insert(
+        nsh_updater::platform(),
+        serde_json::json!({ "url": "618wow.zip", "sha256": "00" }),
+    );
+    let routes = newest.map(|version| {
+        let manifest = serde_json::json!({
+            "id": crate::APP_ID,
+            "version": version,
+            "notes": "## Changes\n- **Faster** checks",
+            "platforms": platforms,
+        });
+        let mut response = nsh_testing::StubResponse::default();
+        response.status = 200;
+        response.body = manifest.to_string().into_bytes();
+        let url = "https://github.com/someone/618wow/releases/latest/download/latest.json";
+        (url.to_owned(), response)
+    });
+    let mut config = desktop(storage);
+    config.assets = Some(std::sync::Arc::new(UpdaterConfig));
+    config.network = Some(std::sync::Arc::new(nsh_testing::StubNetwork::new(routes)));
+    Headless::start(config).unwrap()
+}
+
 /// Whether a view `selector` names is on screen.
 fn on_screen(app: &Headless, selector: &str) -> bool {
     app.screen().matches(selector).unwrap()
@@ -474,6 +517,82 @@ fn dropped_zips_are_offered_all_checked_and_the_checked_ones_installed() {
             .unwrap()
             .contains("2.0")
     );
+}
+
+#[test]
+fn settings_says_inline_what_the_update_check_found() {
+    let said = |mut app: Headless, said: &str| {
+        app.wait_for("id:settings-button").unwrap();
+        app.press("id:settings-button").unwrap();
+        app.wait_for(&format!("id:version-row >> text:{said}"))
+            .unwrap();
+        // Asked for, it says so in the same place: no alert.
+        app.press("id:app-update").unwrap();
+        app.settle();
+        app.wait_for(&format!("id:version-row >> text:{said}"))
+            .unwrap();
+        assert!(app.pending_dialog().is_none());
+        assert!(!on_screen(&app, "id:update-prompt"));
+        assert!(on_screen(&app, "id:app-update"));
+    };
+    said(
+        start_packaged(MemoryStorage::new(None), Some("1.0.0")),
+        "Up to date",
+    );
+    said(
+        start_packaged(MemoryStorage::new(None), None),
+        "Couldn't check for updates",
+    );
+    said(start(&[]), "Development build");
+}
+
+#[test]
+fn a_newer_version_is_offered_over_the_app_and_in_settings() {
+    let mut app = start_packaged(MemoryStorage::new(None), Some("1.1.0"));
+    app.wait_for("id:update-prompt >> text:618wow 1.1.0 is available")
+        .unwrap();
+    assert!(on_screen(&app, "id:update-prompt >> text:Faster checks"));
+
+    // Closed, it answers nothing: Settings offers the version in place of
+    // the check, and opens the prompt again.
+    app.press("id:prompt-close").unwrap();
+    app.wait_for_gone("id:update-prompt", nsh_testing::WAIT)
+        .unwrap();
+    app.press("id:settings-button").unwrap();
+    app.wait_for("id:version-row >> text:1.1.0 available")
+        .unwrap();
+    assert!(on_screen(&app, "id:app-update-page"));
+    assert!(!on_screen(&app, "id:app-update"));
+    app.press("id:app-update-notes").unwrap();
+    app.wait_for("id:update-prompt").unwrap();
+}
+
+#[test]
+fn an_ignored_version_is_offered_again_only_when_asked_for_or_newer() {
+    let storage = MemoryStorage::new(None);
+    let mut app = start_packaged(storage.clone(), Some("1.1.0"));
+    app.wait_for("id:prompt-ignore").unwrap();
+    app.press("id:prompt-ignore").unwrap();
+    app.wait_for_gone("id:update-prompt", nsh_testing::WAIT)
+        .unwrap();
+    drop(app);
+
+    let mut app = start_packaged(storage.clone(), Some("1.1.0"));
+    app.wait_for("id:settings-button").unwrap();
+    app.press("id:settings-button").unwrap();
+    // The check at launch is over once another can be asked for.
+    app.wait_until("the check at launch is over", nsh_testing::WAIT, |app| {
+        app.enabled("id:app-update").unwrap_or(false)
+    })
+    .unwrap();
+    assert!(!on_screen(&app, "id:update-prompt"));
+    app.press("id:app-update").unwrap();
+    app.wait_for("id:update-prompt").unwrap();
+    drop(app);
+
+    let mut app = start_packaged(storage, Some("1.2.0"));
+    app.wait_for("id:update-prompt >> text:618wow 1.2.0 is available")
+        .unwrap();
 }
 
 #[test]

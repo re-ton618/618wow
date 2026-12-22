@@ -26,6 +26,7 @@ mod parts;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod update;
 mod welcome;
 mod window_frame;
 
@@ -73,7 +74,7 @@ pub(crate) fn shell() -> impl IntoElement {
     });
     let main = current_window();
     on_reopen(move || main.focus());
-    store.check_app_update(true);
+    store.app_update.start();
     let search = element_ref();
     // While files are dragged over the window: it is framed in the accent.
     let dragging = signal(false);
@@ -125,6 +126,7 @@ pub(crate) fn shell() -> impl IntoElement {
         .child(everything_bar::bar(store, search))
         .child(body)
         .children(window_frame::resize_edges())
+        .child(update::prompt(store.app_update))
 }
 
 /// The two regions of an install: its addons, and the one selected.

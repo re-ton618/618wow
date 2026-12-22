@@ -18,6 +18,9 @@ nsh-core = "0.10.1"
 # Only the controls (menus, selects, tooltips): none of the editor, plot,
 # terminal or rich text parts.
 nsh-base = { version = "0.10.1", default-features = false }
+# Reads the release's signed manifest, for a check the app tells the outcome
+# of itself (`src/app_update.rs`); NSH's own, so it adds no crate.
+nsh-updater = "0.10.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # The HTTP client NSH's own `net` feature links.
@@ -31,7 +34,7 @@ env_logger = "0.11"
 nsh-engine = { version = "0.10.1", default-features = false }
 
 # `svg` draws the icons; `updater` checks GitHub Releases for a newer
-# 618wow and replaces the app (`Store::check_app_update`), over `net`, the
+# 618wow and replaces the app (`src/app_update.rs`), over `net`, the
 # HTTP it checks with. Nothing else of the platforms' optional parts
 # (WebView, media, shaders) is linked.
 [target.'cfg(target_os = "windows")'.dependencies]

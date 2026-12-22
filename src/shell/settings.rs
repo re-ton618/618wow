@@ -1,11 +1,12 @@
 //! The Settings panel, which the Everything Bar's gear opens: the theme,
 //! the default release channel, the sites addons are checked on, the
 //! user's keys to the sites that want one, and the app's version with its
-//! update check.
+//! update ([`update::version_row`]).
 
 use nsh_base::SelectItem;
 use nsh_core::{Checked, prelude::*};
 
+use super::update;
 use crate::{
     source::{Channel, Keys, SourceKind},
     store::Store,
@@ -13,11 +14,10 @@ use crate::{
     ui::{self, Tone},
 };
 
-const PANEL_WIDTH: Points = px(400.0);
+/// Room for a newer version and its three answers on one line.
+const PANEL_WIDTH: Points = px(480.0);
 /// A key row's `Save` cell.
 const SAVE_WIDTH: Points = px(60.0);
-/// The update check cell's inset.
-const CELL_PADDING: Points = px(10.0);
 
 /// The Settings panel, below the right end of `anchor`.
 pub(super) fn panel(
@@ -48,27 +48,8 @@ pub(super) fn panel(
         .child(key_row(store, "Wago", "API key", "wago-key", |keys| {
             &mut keys.wago
         }))
-        .child(version_row(store));
+        .child(update::version_row(store.app_update));
     ui::floating_panel(anchor, PANEL_WIDTH, "Settings", on_close, body)
-}
-
-/// The app's version, and the cell that asks for a newer one.
-fn version_row(store: Store) -> View {
-    ui::label_column_row("Version")
-        .h(ui::ROW_HEIGHT + ui::EDGE)
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .child(text(env!("CARGO_PKG_VERSION")).flex_1().tabular_nums())
-        .child(
-            ui::button("Check for updates", Tone::Normal)
-                .px(CELL_PADDING)
-                .flex_none()
-                .border_l_1()
-                .border_color(theme::BORDER)
-                .label("Check for a newer 618wow")
-                .test_id("app-update")
-                .on_press(move || store.check_app_update(false)),
-        )
 }
 
 /// The channel of the addons that name none of their own.
