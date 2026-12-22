@@ -2,7 +2,7 @@
 # Raise pkgver with each release, then `updpkgsums` and `makepkg -si`.
 # Installed under /opt, the app cannot update itself: pacman updates it.
 pkgname=618wow-bin
-pkgver=1.5.3
+pkgver=1.6.0
 pkgrel=1
 pkgdesc="A lightweight World of Warcraft addon manager"
 arch=('x86_64')

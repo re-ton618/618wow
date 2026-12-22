@@ -1,9 +1,9 @@
-Better performance: 618wow uses less memory, and gives back what checking and updating addons takes.
+618wow's own updates are yours to time: a new prompt shows what changed and lets you choose.
 
-- Up to 43% less memory after updating and checking addons: 58 MB where it was 102, with Questie among 18 addons
-- About a third less over a long session, and 30% less after repeated checks of 200 addons
-- Large addon files, such as Questie's 18 MB database, are read a little at a time instead of whole
-- Connections to the addon sites keep a third of the memory they did
-- The Linux install script downloads about a quarter less: 10 MB instead of 14
+- When a newer 618wow is out, a prompt shows its notes with three choices: Ignore, Restart later or Install now
+- Nothing downloads until you choose, and you can switch between now and later while it downloads
+- Settings › Version says right there whether you are up to date, instead of in a popup, and offers the same three choices when there is a newer version
+- 618wow also looks for a newer version every hour while it is open, not only when it starts
+- An ignored version is not offered again unless you press Check for updates
 
-Memory measured on Linux; everything looks and works as before.
+You will see the new prompt from the next update on: this one still arrives through the old window.
