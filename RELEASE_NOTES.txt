@@ -1,3 +1,9 @@
-Linux builds: a per-user install script, a .deb and an .rpm, alongside the Windows installer and portable zip. The Linux archive updates itself from inside the app, like the Windows zip.
+Better performance: 618wow uses less memory, and gives back what checking and updating addons takes.
 
-Built on NSH 0.10.1.
+- Up to 43% less memory after updating and checking addons: 58 MB where it was 102, with Questie among 18 addons
+- About a third less over a long session, and 30% less after repeated checks of 200 addons
+- Large addon files, such as Questie's 18 MB database, are read a little at a time instead of whole
+- Connections to the addon sites keep a third of the memory they did
+- The Linux install script downloads about a quarter less: 10 MB instead of 14
+
+Memory measured on Linux; everything looks and works as before.
