@@ -1,0 +1,29 @@
+# 618wow from its GitHub Release's Linux archive (AUR: 618wow-bin).
+# Raise pkgver with each release, then `updpkgsums` and `makepkg -si`.
+# Installed under /opt, the app cannot update itself: pacman updates it.
+pkgname=618wow-bin
+pkgver=1.5.2
+pkgrel=1
+pkgdesc="A lightweight World of Warcraft addon manager"
+arch=('x86_64')
+url="https://github.com/re-ton618/618wow"
+license=('GPL-3.0-only')
+depends=('gtk4' 'glib2' 'hicolor-icon-theme')
+provides=('618wow')
+conflicts=('618wow')
+options=('!strip' '!debug')
+source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/618wow-$pkgver-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  local id=com.wow618.app
+  install -d "$pkgdir/opt" "$pkgdir/usr/bin"
+  cp -a 618wow "$pkgdir/opt/618wow"
+  ln -s /opt/618wow/618wow "$pkgdir/usr/bin/618wow"
+  install -Dm644 "618wow/$id.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/$id.png"
+  install -Dm644 "618wow/$id.metainfo.xml" "$pkgdir/usr/share/metainfo/$id.metainfo.xml"
+  sed -e 's|^Name=.*|Name=618wow|' \
+      -e '/^Name=/a GenericName=World of Warcraft addon manager\nComment=Manage World of Warcraft addons' \
+      "618wow/$id.desktop" > "$srcdir/$id.desktop"
+  install -Dm644 "$srcdir/$id.desktop" "$pkgdir/usr/share/applications/$id.desktop"
+}

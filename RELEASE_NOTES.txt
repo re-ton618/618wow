@@ -1,8 +1,3 @@
-Built on NSH 0.10: smoother windows, faster saving and sharper text.
+Linux builds: a per-user install script, a .deb and an .rpm, alongside the Windows installer and portable zip. The Linux archive updates itself from inside the app, like the Windows zip.
 
-- Settings and installed addons are saved faster, with only what changed written each time
-- The window keeps its size and place across monitors with different scaling, and text stays crisp at 100% scaling (Windows)
-- Windows open at the right layout and resize smoothly (Linux)
-- The selection in text fields shows in the theme's accent on every platform
-- Screen readers read text fields and dialogs (Windows)
-- Many smaller fixes to menus, popups, focus and the update check
+Built on NSH 0.10.1.

@@ -1,11 +1,36 @@
+<p align="center">
+  <img src="assets/icon.png" width="112" height="112" alt="618wow" />
+</p>
+
 <h1 align="center">618wow</h1>
 
 <p align="center">
-  <strong>A native World of Warcraft addon manager.</strong><br />
-  Your addons, their updates and where they come from, in one dense window, written in Rust.
+  <strong>A lightweight World of Warcraft addon manager.</strong><br />
+  <a href="https://the618.app/618wow">the618.app/618wow</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/re-ton618/618wow/releases/latest"><img src="https://img.shields.io/github/v/release/re-ton618/618wow?include_prereleases&style=flat-square&logo=github&logoColor=white&label=Release&labelColor=17191c&color=d3eb6f" alt="Release" /></a>
+  <img src="https://img.shields.io/badge/Windows-10%2B-0078d4?style=flat-square&logo=windows&logoColor=white&labelColor=17191c" alt="Windows 10+" />
+  <img src="https://img.shields.io/badge/Linux-x86_64-fcc624?style=flat-square&logo=linux&logoColor=black&labelColor=17191c" alt="Linux x86_64" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-d3eb6f?style=flat-square&labelColor=17191c" alt="License: GPL-3.0" /></a>
+  <img src="https://img.shields.io/github/downloads/re-ton618/618wow/total?style=flat-square&logo=github&logoColor=white&label=Downloads&labelColor=17191c&color=d3eb6f" alt="Downloads" />
+  <img src="https://img.shields.io/badge/NSH-0.10.1-6366f1?style=flat-square&labelColor=17191c" alt="Native Shell 0.10.1" />
+  <a href="https://ko-fi.com/theton618"><img src="https://img.shields.io/badge/Ko--fi-Support%20me-ff5e5b?style=flat-square&logo=kofi&logoColor=white&labelColor=17191c" alt="Ko-fi: support me" /></a>
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/main.png" width="900" alt="618wow's main window: the Installed tab with updates available, and the selected addon's details and changelog" />
 </p>
 
 ---
+
+## Platforms
+
+| Platform | Minimum | Install |
+| --- | --- | --- |
+| Windows | 10 1809+, x86_64 | Installer `.exe` or portable `.zip` from [Releases](https://github.com/re-ton618/618wow/releases/latest) |
+| Linux | x86_64, GTK 4.14+ | One-line script, `.deb`, `.rpm`, or AUR — see [Install](#install) |
 
 ## What it does
 
@@ -58,10 +83,32 @@
 - Updates itself: a newer 618wow is offered when it starts, and from
   Settings › *Check for updates*.
 
-## Install it
+## Install
 
-On Windows, download `618wow-setup.exe` (or the portable zip) from the
-[latest release](https://github.com/re-ton618/618wow/releases/latest).
+Every release has its builds on
+[its page](https://github.com/re-ton618/618wow/releases/latest).
+
+### Windows (10 1809+, 64-bit)
+
+- **`618wow-setup.exe`** installs for your user, with no admin needed.
+- **`618wow-<version>-windows-x86_64.zip`** is portable: unzip it and
+  run `618wow.exe`.
+
+The app is not code-signed yet. If SmartScreen blocks it, choose **More
+info**, then **Run anyway**.
+
+### Linux (x86_64, GTK 4.14+)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/re-ton618/618wow/main/scripts/install-linux.sh | sh
+```
+
+That command installs the app for your user in `~/.local/opt/618wow` and
+adds a launcher entry. Run it with `--uninstall` to remove the app. Your
+settings in `~/.local/share/com.wow618.app` are kept.
+
+There are also a **`.deb`** for Debian and Ubuntu 24.04+, an **`.rpm`** for
+Fedora and openSUSE, and `packaging/aur/PKGBUILD` for `makepkg -si`.
 
 ## Run it from source
 
@@ -144,5 +191,10 @@ dialogs.
 2. Commit, then `git tag v<version> && git push origin main v<version>`.
 
 `.github/workflows/release.yml` builds the Windows installer and portable
-zip, signs the update manifest (`latest.json`) with the `NSH_UPDATE_KEY`
-secret (the key of `nsh.json`'s `publicKey`), and publishes the release.
+zip and the Linux archive, `.deb` and `.rpm`, signs the update manifest
+(`latest.json`) with the `NSH_UPDATE_KEY` secret (the key of `nsh.json`'s
+`publicKey`), and publishes the release.
+
+## License
+
+[GPL-3.0](LICENSE).

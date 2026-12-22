@@ -1,12 +1,14 @@
-# Builds 618wow for Windows and publishes it as a GitHub Release when a
-# version tag is pushed, as 618player does:
+# Builds 618wow for Windows and Linux and publishes them as a GitHub
+# Release when a version tag is pushed, as 618player does:
 #
 #   1. set "version" in nsh.json and Cargo.toml, write RELEASE_NOTES.txt
 #   2. commit, then: git tag v1.0.1 && git push origin main v1.0.1
 #
 # The release holds the Windows installer, the portable zip (also what
-# installed apps update from), and latest.json signed with the update key,
-# which the app checks at launch and from Settings (nsh.json "updater").
+# installed Windows apps update from), the Linux archive (also what
+# installed Linux apps update from) with its .deb and .rpm, and latest.json
+# signed with the update key, which the app checks at launch and from
+# Settings (nsh.json "updater").
 #
 # Run it by hand (Actions > Release > Run workflow) to try the whole build
 # without releasing: what it would publish is attached to the run instead.
@@ -28,7 +30,7 @@ permissions:
 env:
   # The nsh CLI that packages the app: keep it with nsh-core's version in
   # Cargo.toml.
-  NSH_VERSION: v0.10.0
+  NSH_VERSION: v0.10.1
   CARGO_TERM_COLOR: always
 
 defaults:
@@ -110,8 +112,68 @@ jobs:
           name: windows
           path: dist
 
+  # Built on the oldest Ubuntu with GTK 4.14: a newer glibc than the user's
+  # stops the app from starting, and Arch, Fedora and the rest are newer.
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # GTK 4 for nsh's runner. No WebKitGTK: the app makes no web view, so
+      # nsh leaves it out.
+      - name: Install the build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev clang pkg-config
+
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install nsh
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | NSH_VERSION="$NSH_VERSION" sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Package
+        env:
+          CURSEFORGE_PROXY: ${{ vars.CURSEFORGE_PROXY }}
+        run: |
+          nsh package --target linux --format deb
+          nsh package --target linux --format rpm
+
+      - name: Gather
+        run: |
+          version="${{ needs.version.outputs.version }}"
+          out=.nsh/out
+          archive="$out/618wow-$version-linux-x86_64.tar.gz"
+          [ -f "$archive" ] || { echo "nsh package wrote no $archive"; ls -R "$out"; exit 1; }
+          deb=$(find "$out" -maxdepth 1 -name '*.deb' | head -n1)
+          rpm=$(find "$out" -maxdepth 1 -name '*.rpm' | head -n1)
+          [ -n "$deb" ] || { echo "nsh package wrote no .deb"; exit 1; }
+          [ -n "$rpm" ] || { echo "nsh package wrote no .rpm"; exit 1; }
+          mkdir -p dist
+          cp "$archive" dist/
+          cp "$deb" "dist/618wow-$version-linux-amd64.deb"
+          cp "$rpm" "dist/618wow-$version-linux-x86_64.rpm"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist
+
   publish:
-    needs: [version, windows]
+    needs: [version, windows, linux]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -135,15 +197,19 @@ jobs:
           $tag = "${{ needs.version.outputs.tag }}"
           $base = "https://github.com/${{ github.repository }}/releases/download/$tag/"
           $archive = "built\618wow-$version-windows-x86_64.zip"
+          $linux = "built\618wow-$version-linux-x86_64.tar.gz"
           if (-not (Test-Path $archive)) { throw "No $archive" }
+          if (-not (Test-Path $linux)) { throw "No $linux" }
           New-Item -ItemType Directory -Force dist, previous | Out-Null
 
-          # The last release's archive: apps running it download a small
-          # patch instead of the whole app.
-          gh release download --repo "${{ github.repository }}" --pattern "*-windows-x86_64.zip" --dir previous
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "No earlier release: no patch this time."
-            $global:LASTEXITCODE = 0
+          # The last release's archives: Windows and Linux apps running it
+          # download a small patch instead of the whole app.
+          foreach ($pattern in "*-windows-x86_64.zip", "*-linux-x86_64.tar.gz") {
+            gh release download --repo "${{ github.repository }}" --pattern $pattern --dir previous
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "No earlier ${pattern}: no patch for it this time."
+              $global:LASTEXITCODE = 0
+            }
           }
           $previous = Get-ChildItem previous -File | ForEach-Object { "--previous"; $_.FullName }
 
@@ -151,7 +217,7 @@ jobs:
           $key = Join-Path $env:RUNNER_TEMP update.secret
           Set-Content -Path $key -Value $env:NSH_UPDATE_KEY.Trim() -NoNewline -Encoding ascii
           try {
-            nsh update-manifest $archive --key $key --notes RELEASE_NOTES.txt `
+            nsh update-manifest $archive $linux --key $key --notes RELEASE_NOTES.txt `
               --base-url $base @previous -o dist
             if ($LASTEXITCODE -ne 0) { throw "nsh update-manifest failed" }
           } finally {
@@ -183,6 +249,13 @@ jobs:
           - **618wow-${{ needs.version.outputs.version }}-windows-x86_64.zip**: portable; unzip anywhere you can write to and run ``618wow.exe``.
 
           The app is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC": choose **More info**, then **Run anyway**.
+
+          ### Linux (x86_64; GTK 4.14+)
+
+          - **Arch Linux, Omarchy, Manjaro, EndeavourOS**: ``curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/install-linux.sh | sh`` installs for your user (or build ``packaging/aur/PKGBUILD`` with ``makepkg -si``).
+          - **618wow-${{ needs.version.outputs.version }}-linux-x86_64.tar.gz**: any distribution; the same install script installs it for your user and keeps it updated.
+          - **618wow-${{ needs.version.outputs.version }}-linux-amd64.deb**: Debian, Ubuntu 24.04+ (``sudo apt install ./618wow-*.deb``).
+          - **618wow-${{ needs.version.outputs.version }}-linux-x86_64.rpm**: Fedora, openSUSE (``sudo dnf install ./618wow-*.rpm``).
 
           Every version checks for a newer one when it starts, and in Settings > Version.
           "@

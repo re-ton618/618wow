@@ -1,8 +1,8 @@
 {
   "name": "618wow",
   "id": "com.wow618.app",
-  "version": "1.5.1",
-  "build": 7,
+  "version": "1.5.2",
+  "build": 8,
   "icon": "assets/icon.png",
   "rust": ".",
   "root": "App",
@@ -14,5 +14,23 @@
   },
   "window": {
     "restoreBounds": true
+  },
+  "store": {
+    "locales": {
+      "en-US": {
+        "name": "618wow",
+        "subtitle": "A lightweight World of Warcraft addon manager",
+        "shortDescription": "Manage World of Warcraft addons.",
+        "description": "618wow lists the addons of your World of Warcraft installs, checks them for updates on CurseForge, Wago, Tukui, WoWInterface and GitHub, and installs addons from links, lists and zip files.",
+        "keywords": "wow,world-of-warcraft,addon,addons,curseforge,wago,tukui,wowinterface",
+        "supportUrl": "https://github.com/re-ton618/618wow/issues",
+        "marketingUrl": "https://github.com/re-ton618/618wow"
+      }
+    },
+    "linux": {
+      "license": "GPL-3.0-only",
+      "developer": "re-ton618",
+      "categories": ["Utility"]
+    }
   }
 }
