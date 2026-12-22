@@ -4,7 +4,8 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    fs, io,
+    fs::{self, File},
+    io::{self, BufReader},
     mem::take,
     path::Path,
 };
@@ -110,8 +111,8 @@ pub(crate) fn scan(addons_dir: &Path, flavor: Flavor) -> io::Result<Vec<Folder>>
         let Some(file) = toc_file(&path, &name, flavor)? else {
             continue;
         };
-        let text = fs::read(path.join(file))?;
-        let toc = toc::parse(&String::from_utf8_lossy(&text), flavor);
+        let file = BufReader::new(File::open(path.join(file))?);
+        let toc = toc::read(file, flavor)?;
         folders.push(Folder { name, toc });
     }
     folders.sort_by_cached_key(|folder| folder.name.to_lowercase());

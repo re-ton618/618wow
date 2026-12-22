@@ -1,6 +1,8 @@
 //! An addon folder's TOC file: the `## Key: value` lines that say what the
 //! addon is, which version, and where it comes from.
 
+use std::io::{self, BufRead};
+
 use super::Flavor;
 
 /// What a TOC file says about its addon.
@@ -47,30 +49,43 @@ fn pick(slot: &mut Option<(u8, String)>, fit: u8, value: &str) {
     }
 }
 
-/// Reads a TOC file's text for `flavor`.
-pub(crate) fn parse(text: &str, flavor: Flavor) -> Toc {
-    let mut toc = Toc::default();
-    let mut picked = Picked::default();
-    for line in text.lines() {
+/// A TOC file being read, line by line.
+struct Reading {
+    flavor: Flavor,
+    toc: Toc,
+    picked: Picked,
+}
+
+impl Reading {
+    fn new(flavor: Flavor) -> Self {
+        Self {
+            flavor,
+            toc: Toc::default(),
+            picked: Picked::default(),
+        }
+    }
+
+    /// Takes in the file's next line.
+    fn line(&mut self, line: &str) {
         let line = line.trim_start_matches('\u{feff}').trim();
         let Some(rest) = line.strip_prefix("##") else {
-            continue;
+            return;
         };
         let Some((key, value)) = rest.split_once(':') else {
-            continue;
+            return;
         };
         let key = key.trim();
         let is = |name: &str| key.eq_ignore_ascii_case(name);
         let (value, allowed) = directives(value);
         if value.is_empty() {
-            continue;
+            return;
         }
         // How well the line fits the flavor.
         let fit = || match &allowed {
             Some(types)
                 if types
                     .iter()
-                    .any(|kind| flavor.game_types().contains(&kind.as_str())) =>
+                    .any(|kind| self.flavor.game_types().contains(&kind.as_str())) =>
             {
                 0
             }
@@ -78,41 +93,68 @@ pub(crate) fn parse(text: &str, flavor: Flavor) -> Toc {
             Some(_) => 2,
         };
         if is("title") {
-            pick(&mut picked.title, fit(), value);
+            pick(&mut self.picked.title, fit(), value);
         } else if is("version") {
-            pick(&mut picked.version, fit(), value);
+            pick(&mut self.picked.version, fit(), value);
         } else if is("author") {
-            pick(&mut picked.author, fit(), value);
+            pick(&mut self.picked.author, fit(), value);
         } else if is("notes") || is("notes-enus") {
-            pick(&mut picked.notes, fit(), value);
+            pick(&mut self.picked.notes, fit(), value);
         } else if is("interface") {
-            toc.interfaces = list(value).filter_map(|n| n.parse().ok()).collect();
+            self.toc.interfaces = list(value).filter_map(|n| n.parse().ok()).collect();
         } else if is("x-curse-project-id") {
-            toc.curse = value.parse().ok();
+            self.toc.curse = value.parse().ok();
         } else if is("x-wowi-id") {
-            toc.wowi = value.parse().ok();
+            self.toc.wowi = value.parse().ok();
         } else if is("x-wago-id") {
-            toc.wago = Some(value.to_owned());
+            self.toc.wago = Some(value.to_owned());
         } else if is("x-tukui-projectid") {
-            toc.tukui = value.parse().ok();
+            self.toc.tukui = value.parse().ok();
         } else if is("x-tukui-projectfolders") {
-            toc.tukui_folders = list(value).map(str::to_owned).collect();
+            self.toc.tukui_folders = list(value).map(str::to_owned).collect();
         } else if is("dependencies") || is("requireddeps") || is("dep") {
-            toc.deps.extend(list(value).map(str::to_owned));
+            self.toc.deps.extend(list(value).map(str::to_owned));
         } else if is("group") {
-            value.clone_into(&mut toc.group);
-        } else if toc.github.is_none() && key.get(..2).is_some_and(|x| x.eq_ignore_ascii_case("x-"))
+            value.clone_into(&mut self.toc.group);
+        } else if self.toc.github.is_none()
+            && key.get(..2).is_some_and(|x| x.eq_ignore_ascii_case("x-"))
         {
-            toc.github = github_repo(value);
+            self.toc.github = github_repo(value);
         }
     }
-    let plain_of =
-        |slot: Option<(u8, String)>| slot.map(|(_, value)| plain(&value)).unwrap_or_default();
-    toc.title = plain_of(picked.title);
-    toc.version = plain_of(picked.version);
-    toc.author = plain_of(picked.author);
-    toc.notes = plain_of(picked.notes);
-    toc
+
+    /// What the lines taken in say.
+    fn done(mut self) -> Toc {
+        let plain_of =
+            |slot: Option<(u8, String)>| slot.map(|(_, value)| plain(&value)).unwrap_or_default();
+        self.toc.title = plain_of(self.picked.title);
+        self.toc.version = plain_of(self.picked.version);
+        self.toc.author = plain_of(self.picked.author);
+        self.toc.notes = plain_of(self.picked.notes);
+        self.toc
+    }
+}
+
+/// Reads a TOC file's text for `flavor`.
+pub(crate) fn parse(text: &str, flavor: Flavor) -> Toc {
+    let mut reading = Reading::new(flavor);
+    for line in text.lines() {
+        reading.line(line);
+    }
+    reading.done()
+}
+
+/// Reads the TOC file `file` for `flavor`, holding a line of it at a time:
+/// an addon may keep its data in there (QuestieDB's is 18 MB for Forever,
+/// 57 MB for Mists).
+pub(crate) fn read(mut file: impl BufRead, flavor: Flavor) -> io::Result<Toc> {
+    let mut reading = Reading::new(flavor);
+    let mut line = Vec::new();
+    while file.read_until(b'\n', &mut line)? > 0 {
+        reading.line(&String::from_utf8_lossy(&line));
+        line.clear();
+    }
+    Ok(reading.done())
 }
 
 /// A comma list's items, trimmed, the empty ones left out.
@@ -297,6 +339,17 @@ Game\\load_mists.xml [AllowLoadGameType mists]
             Some("palanimForever/XPForever")
         );
         assert_eq!(github_repo("https://github.com/only"), None);
+    }
+
+    #[test]
+    fn a_file_reads_as_its_text_does() {
+        // Windows line ends, a byte that is no UTF-8, no line end at the end.
+        let file =
+            b"\xef\xbb\xbf## Title: Caf\xe9\r\n\r\nCore.lua\r\n## Version: 2\r\n## Author: Someone";
+        let toc = read(&file[..], Flavor::Forever).unwrap();
+        assert_eq!(toc, parse(&String::from_utf8_lossy(file), Flavor::Forever));
+        assert_eq!(toc.title, "Caf\u{fffd}");
+        assert_eq!((&*toc.version, &*toc.author), ("2", "Someone"));
     }
 
     #[test]
