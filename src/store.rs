@@ -16,11 +16,7 @@ use std::{
     time::Duration,
 };
 
-use nsh_core::{
-    element::Owner,
-    file_dialog::{FileFilter, OpenDialog, SaveDialog},
-    prelude::*,
-};
+use nsh_core::{element::Owner, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -536,17 +532,14 @@ impl Store {
     /// Asks the user for the `World of Warcraft` folder, in the system's
     /// dialog.
     pub(crate) fn choose_folder(self) {
-        let dialog = OpenDialog::folders()
+        let dialog = file_dialog()
             .title("Choose the World of Warcraft folder")
             .button_label("Open");
         self.owner.run(|| {
             spawn(async move {
-                match pick_paths(dialog).await {
-                    Ok(picked) => {
-                        if let Some(path) = picked.into_iter().flatten().next() {
-                            self.open_folder_path(path);
-                        }
-                    }
+                match dialog.open_folder().await {
+                    Ok(Some(path)) => self.open_folder_path(path),
+                    Ok(None) => {}
                     Err(error) => {
                         self.not_opened(format!("The folder dialog did not open: {error}."));
                     }
@@ -1691,10 +1684,10 @@ impl Store {
         };
         let said = Self::listed_said(only.is_some(), "saved", count);
         let name = exported(&install, "json");
-        let dialog = SaveDialog::new().file_name(name);
+        let dialog = file_dialog().file_name(name);
         self.owner.run(|| {
             spawn(async move {
-                match pick_save_path(dialog).await {
+                match dialog.save_file().await {
                     Ok(Some(path)) => self.job(
                         move || std::fs::write(path, list),
                         move |written| match written {
@@ -1742,10 +1735,10 @@ impl Store {
                 .collect()
         });
         let addons = counted(packed.len(), "addon");
-        let dialog = SaveDialog::new().file_name(exported(&install, "zip"));
+        let dialog = file_dialog().file_name(exported(&install, "zip"));
         self.owner.run(|| {
             spawn(async move {
-                match pick_save_path(dialog).await {
+                match dialog.save_file().await {
                     Ok(Some(path)) => {
                         self.say(Voice::Waiting, format!("Zipping {addons}…"));
                         self.job(
@@ -1770,27 +1763,22 @@ impl Store {
 
     /// Installs the addons of a list file the user picks.
     pub(crate) fn import_file(self) {
-        let dialog = OpenDialog::files()
+        let dialog = file_dialog()
             .title("Import an addon list")
             .button_label("Import")
             .filter(FileFilter::new("Addon list", ["json"]));
         self.owner.run(|| {
             spawn(async move {
-                match pick_paths(dialog).await {
-                    Ok(picked) => {
-                        if let Some(path) = picked.into_iter().flatten().next() {
-                            self.job(
-                                move || std::fs::read_to_string(path),
-                                move |read| match read {
-                                    Ok(text) => self.import(text),
-                                    Err(error) => self.say(
-                                        Voice::Failed,
-                                        format!("Unable to read the list: {error}."),
-                                    ),
-                                },
-                            );
-                        }
-                    }
+                match dialog.open_file().await {
+                    Ok(Some(path)) => self.job(
+                        move || std::fs::read_to_string(path),
+                        move |read| match read {
+                            Ok(text) => self.import(text),
+                            Err(error) => self
+                                .say(Voice::Failed, format!("Unable to read the list: {error}.")),
+                        },
+                    ),
+                    Ok(None) => {}
                     Err(error) => {
                         self.say(
                             Voice::Failed,

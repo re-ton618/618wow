@@ -14,13 +14,13 @@ path = "src/main.rs"
 [dependencies]
 jiff = "1"
 log = "0.4"
-nsh-core = "0.10.1"
+nsh-core = "0.11.0"
 # Only the controls (menus, selects, tooltips): none of the editor, plot,
 # terminal or rich text parts.
-nsh-base = { version = "0.10.1", default-features = false }
+nsh-base = { version = "0.11.0", default-features = false }
 # Reads the release's signed manifest, for a check the app tells the outcome
 # of itself (`src/app_update.rs`); NSH's own, so it adds no crate.
-nsh-updater = "0.10.1"
+nsh-updater = "0.11.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # The HTTP client NSH's own `net` feature links.
@@ -31,20 +31,20 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 env_logger = "0.11"
 # Its storage file, which the command line reads and writes without a
 # window (`storage::open_direct`).
-nsh-engine = { version = "0.10.1", default-features = false }
+nsh-engine = { version = "0.11.0", default-features = false }
 
 # `svg` draws the icons; `updater` checks GitHub Releases for a newer
 # 618wow and replaces the app (`src/app_update.rs`), over `net`, the
 # HTTP it checks with. Nothing else of the platforms' optional parts
 # (WebView, media, shaders) is linked.
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.10.1", default-features = false, features = ["svg", "updater", "net"] }
+nsh-platform-windows = { version = "0.11.0", default-features = false, features = ["svg", "updater", "net"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.10.1", default-features = false, features = ["svg", "updater", "net"] }
+nsh-platform-linux = { version = "0.11.0", default-features = false, features = ["svg", "updater", "net"] }
 
 [dev-dependencies]
-nsh-testing = { version = "0.10.1", default-features = false }
+nsh-testing = { version = "0.11.0", default-features = false }
 tempfile = "3.20"
 
 [lints.rust]

@@ -331,7 +331,7 @@ fn a_picked_file_that_is_no_list_says_so() {
     fs::write(&file, "{}").unwrap();
     let mut app = start(&[&root]);
     app.wait_for("label:RatingBuster").unwrap();
-    app.on_pick_paths(vec![file]).unwrap();
+    app.on_open_dialog(vec![file]).unwrap();
     app.press("id:add-button").unwrap();
     app.press("id:import-file").unwrap();
     app.wait_for("id:said >> text:/^Not an addon list: /")
@@ -418,7 +418,7 @@ fn the_checked_addons_alone_are_saved_as_a_list() {
     let file = dir.path().join("some.json");
     let mut app = start(&[&root]);
     app.wait_for("label:RatingBuster").unwrap();
-    app.on_pick_save_path(Some(file.clone())).unwrap();
+    app.on_save_dialog(Some(file.clone())).unwrap();
     app.press("id:export-menu").unwrap();
     app.press("Choose addons…").unwrap();
     app.wait_for("id:export-RatingBuster").unwrap();
@@ -617,7 +617,7 @@ fn checked_addons_saved_as_a_zip_install_elsewhere_as_they_were_kept() {
     app.right_click("label:Plain Addon").unwrap();
     app.press("Ignore updates").unwrap();
     app.wait_for("label:Plain Addon >> text:Ignored").unwrap();
-    app.on_pick_save_path(Some(file.clone())).unwrap();
+    app.on_save_dialog(Some(file.clone())).unwrap();
     app.press("id:export-menu").unwrap();
     app.press("Choose addons…").unwrap();
     app.wait_for("id:export-Plain").unwrap();
